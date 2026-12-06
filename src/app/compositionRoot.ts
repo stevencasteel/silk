@@ -1,5 +1,4 @@
 import { Engine } from "../core/engine/Engine";
-import { ISystem } from "../contracts/ISystem";
 import { EventBroker } from "../core/events/EventBroker";
 import { SystemManager } from "../core/systems/SystemManager";
 import { CommandBus } from "../core/commands/CommandBus";
@@ -9,6 +8,20 @@ import { EntityRefs } from "../core/ecs/EntityRefs";
 import { StoreContainer } from "../core/ecs/StoreContainer";
 import { SystemContext } from "../core/engine/SystemContext";
 import { RuntimeState } from "../core/engine/RuntimeState";
+import { HitStopDirector } from "../core/engine/HitStopDirector";
+import { FlashLimiter } from "../core/engine/FlashLimiter";
+import { ServiceRegistry, createDefaultServices } from "../core/engine/ServiceRegistry";
+import { resolveSlot, type InstallContext, type Installer, type SystemEntry } from "./install/SystemSlots";
+import { install as installCore } from "./install/installCore";
+import { install as installWorldArt } from "./install/installWorldArt";
+import { install as installPlayer } from "./install/installPlayer";
+import { install as installWeaver } from "./install/installWeaver";
+import { install as installPacing } from "./install/installPacing";
+import { install as installActorArt } from "./install/installActorArt";
+import { install as installFeel } from "./install/installFeel";
+import { install as installAudio } from "./install/installAudio";
+import { install as installUi } from "./install/installUi";
+import { installDevTools } from "./devTools";
 import {
   HitStopComponent,
   CollisionResponseComponent,
@@ -35,55 +48,11 @@ import {
   ParticleRequestComponent,
   BoundaryConstraintComponent,
   HealthBugComponent,
-  SpikeBugComponent
+  SpikeBugComponent,
+  AttackStateComponent
 } from "../core/ecs/Components";
 import { RenderSystem } from "../visual/scene/RenderSystem";
-import { KinematicIntegrationSystem } from "../physics/systems/KinematicIntegrationSystem";
-import { CollisionResolutionSystem } from "../physics/systems/CollisionResolutionSystem";
-import { EnvironmentClampingSystem } from "../physics/systems/EnvironmentClampingSystem";
 import { VisualRegistry } from "../visual/scene/VisualRegistry";
-import { CameraSystem } from "../visual/cameras/CameraSystem";
-import { LightingSystem } from "../visual/lighting/LightingSystem";
-import { HudSyncSystem } from "../ui/hud/HudSyncSystem";
-import { ProfilePersistenceSystem } from "../core/systems/ProfilePersistenceSystem";
-import { EntitySpawnerSystem } from "../gameplay/EntitySpawnerSystem";
-import { PlayerInputSystem } from "../gameplay/player/PlayerInputSystem";
-import { WeaverBrainSystem } from "../gameplay/weaver/WeaverBrainSystem";
-import { WeaverPatrollingState } from "../gameplay/weaver/states/WeaverPatrollingState";
-import { WeaverStrikingState } from "../gameplay/weaver/states/WeaverStrikingState";
-import { WeaverAscendingState } from "../gameplay/weaver/states/WeaverAscendingState";
-import { WeaverDefeatedState } from "../gameplay/weaver/states/WeaverDefeatedState";
-import { WeaverShockwaveState } from "../gameplay/weaver/states/WeaverShockwaveState";
-import { WeaverTraversalSystem } from "../gameplay/weaver/WeaverTraversalSystem";
-import { WeaverActionSystem } from "../gameplay/weaver/WeaverActionSystem";
-import { TetherVisualizerSystem } from "../gameplay/juice/TetherVisualizerSystem";
-import { PlayerKinematicsSystem } from "../gameplay/player/PlayerKinematicsSystem";
-import { PlayerAirborneState } from "../gameplay/player/states/PlayerAirborneState";
-import { PlayerWallStickingState } from "../gameplay/player/states/PlayerWallStickingState";
-import { PlayerLaunchingState } from "../gameplay/player/states/PlayerLaunchingState";
-import { TetherReelingSystem } from "../gameplay/player/TetherReelingSystem";
-import { PlayerAnimationSystem } from "../gameplay/player/PlayerAnimationSystem";
-import { VerticalBoundarySystem } from "../gameplay/player/VerticalBoundarySystem";
-import { WallBugSystem } from "../gameplay/player/WallBugSystem";
-import { HealthBugSystem } from "../gameplay/player/HealthBugSystem";
-import { SpikeBugSystem } from "../gameplay/player/SpikeBugSystem";
-import { TutorialSystem } from "../gameplay/player/TutorialSystem";
-import { TetherStrainSystem } from "../gameplay/player/TetherStrainSystem";
-import { KinematicCommitSystem } from "../physics/systems/KinematicCommitSystem";
-import { ParallaxScrollSystem } from "../visual/systems/ParallaxScrollSystem";
-import { EntityInterpolationSystem } from "../visual/systems/EntityInterpolationSystem";
-import { VisualStateDressingSystem } from "../visual/systems/VisualStateDressingSystem";
-import { LegJointAnimationSystem } from "../visual/systems/LegJointAnimationSystem";
-import { TransformHistorySystem } from "../visual/systems/TransformHistorySystem";
-import { CombatSystem } from "../gameplay/combat/CombatSystem";
-import { HealthSystem } from "../gameplay/combat/HealthSystem";
-import { GameDirectorSystem } from "../gameplay/combat/GameDirectorSystem";
-import { ProjectileSystem } from "../gameplay/combat/ProjectileSystem";
-import { JuiceSystem } from "../gameplay/juice/JuiceSystem";
-import { WeaverShatterSystem } from "../gameplay/juice/WeaverShatterSystem";
-import { WebShatterSystem } from "../gameplay/juice/WebShatterSystem";
-import { HapticFeedbackSystem } from "../gameplay/juice/HapticFeedbackSystem";
-import { AudioSystem } from "../gameplay/juice/AudioSystem";
 import { Profiler } from "../core/diagnostics/Profiler";
 import { PerformanceClock } from "../core/clock/PerformanceClock";
 import { RafScheduler } from "../core/loop/RafScheduler";
@@ -120,6 +89,7 @@ export class CompositionRoot {
     const healthBugs = new ComponentStore<HealthBugComponent>();
     const spikeBugs = new ComponentStore<SpikeBugComponent>();
     const hitStops = new ComponentStore<HitStopComponent>();
+    const attackStates = new ComponentStore<AttackStateComponent>();
 
     const tags = new ComponentStore<TagComponent>();
     const refs = new EntityRefs(tags);
@@ -160,8 +130,15 @@ export class CompositionRoot {
     registerStore("healthBug", healthBugs);
     registerStore("spikeBug", spikeBugs);
     registerStore("hitStop", hitStops);
+    registerStore("attackState", attackStates);
 
     const visualRegistry = new VisualRegistry();
+
+    // Time spine and services (07 §4.1 / §4.2). Owners replace stubs from
+    // their installers with `context.services.provide(key, impl)`.
+    const hitStop = new HitStopDirector(runtime, broker);
+    const flash = new FlashLimiter(runtime);
+    const services = new ServiceRegistry(createDefaultServices(runtime, hitStop, flash));
 
     const context = new SystemContext(
       world,
@@ -170,115 +147,46 @@ export class CompositionRoot {
       refs,
       visualRegistry,
       storeContainer,
-      runtime
+      runtime,
+      services
     );
 
+    // RenderSystem first: its constructor creates the Babylon engine and scene.
     const renderSystem = new RenderSystem(canvas, visualRegistry, broker);
-    const cameraSystem = new CameraSystem(context);
-    const lightingSystem = new LightingSystem(context);
-    const tetherVisualizer = new TetherVisualizerSystem(context);
-    const juiceSystem = new JuiceSystem(context);
-    const shatterSystem = new WeaverShatterSystem(context);
-    const webShatterSystem = new WebShatterSystem(context);
-    const hapticSystem = new HapticFeedbackSystem(context);
-    const audioSystem = new AudioSystem(context);
+    const installCtx: InstallContext = { context, canvas, renderSystem };
 
-    const physicsSystem = new KinematicCommitSystem(context);
-    const kinematicIntegrationSystem = new KinematicIntegrationSystem(context);
-    const environmentClampingSystem = new EnvironmentClampingSystem(context);
-    const collisionResolutionSystem = new CollisionResolutionSystem(context);
-
-    const playerKinematics = new PlayerKinematicsSystem(context);
-    playerKinematics.registerState(new PlayerAirborneState());
-    playerKinematics.registerState(new PlayerWallStickingState());
-    playerKinematics.registerState(new PlayerLaunchingState());
-    const tetherReeling = new TetherReelingSystem(context);
-    const playerAnimation = new PlayerAnimationSystem(context);
-    const environmentCollision = new VerticalBoundarySystem(context);
-    const strainCollision = new TetherStrainSystem(context);
-    const wallBugSystem = new WallBugSystem(context);
-    const healthBugSystem = new HealthBugSystem(context);
-    const spikeBugSystem = new SpikeBugSystem(context);
-    const tutorialSystem = new TutorialSystem(context);
-
-    const parallaxScroll = new ParallaxScrollSystem(context);
-    const interpolationSystem = new EntityInterpolationSystem(context);
-    const transformHistory = new TransformHistorySystem(context);
-
-    const dressingSystem = new VisualStateDressingSystem(context);
-    const legAnimationSystem = new LegJointAnimationSystem(context);
-    const inputSystem = new PlayerInputSystem(context);
-    const spawner = new EntitySpawnerSystem(context);
-
-    const weaverBrain = new WeaverBrainSystem(context);
-    weaverBrain.registerState(new WeaverPatrollingState());
-    weaverBrain.registerState(new WeaverStrikingState());
-    weaverBrain.registerState(new WeaverAscendingState());
-    weaverBrain.registerState(new WeaverDefeatedState());
-    weaverBrain.registerState(new WeaverShockwaveState());
-    const weaverActionSystem = new WeaverActionSystem(context);
-    const weaverTraversalSystem = new WeaverTraversalSystem(context);
-
-    const combatSystem = new CombatSystem(context);
-    const healthSystem = new HealthSystem(context);
-    const projectileSystem = new ProjectileSystem(context);
-    const gameDirector = new GameDirectorSystem(context, spawner);
-
-    const hudSystem = new HudSyncSystem(context);
-    const persistenceSystem = new ProfilePersistenceSystem(context);
-
-
-    // Registration order is the tie-breaker inside a phase, so it matters:
-    // within RenderSync, EntityInterpolation must run before anything that reads
-    // interpolated node positions (camera, lighting, tether, dressing).
-    // Names are passed explicitly because production builds minify class names.
-    const ordered: [string, ISystem][] = [
-      ["EntitySpawnerSystem", spawner],
-      ["RenderSystem", renderSystem],
-      ["TransformHistorySystem", transformHistory],
-      ["KinematicCommitSystem", physicsSystem],
-      ["KinematicIntegrationSystem", kinematicIntegrationSystem],
-      ["EnvironmentClampingSystem", environmentClampingSystem],
-      ["CollisionResolutionSystem", collisionResolutionSystem],
-      ["PlayerInputSystem", inputSystem],
-      ["WeaverBrainSystem", weaverBrain],
-      ["WeaverActionSystem", weaverActionSystem],
-      ["PlayerKinematicsSystem", playerKinematics],
-      ["TetherReelingSystem", tetherReeling],
-      ["PlayerAnimationSystem", playerAnimation],
-      ["WeaverTraversalSystem", weaverTraversalSystem],
-      ["VerticalBoundarySystem", environmentCollision],
-      ["TetherStrainSystem", strainCollision],
-      ["WallBugSystem", wallBugSystem],
-      ["HealthBugSystem", healthBugSystem],
-      ["SpikeBugSystem", spikeBugSystem],
-      ["TutorialSystem", tutorialSystem],
-      ["ParallaxScrollSystem", parallaxScroll],
-      ["EntityInterpolationSystem", interpolationSystem],
-      ["VisualStateDressingSystem", dressingSystem],
-      ["LegJointAnimationSystem", legAnimationSystem],
-      ["TetherVisualizerSystem", tetherVisualizer],
-      ["CameraSystem", cameraSystem],
-      ["CombatSystem", combatSystem],
-      ["HealthSystem", healthSystem],
-      ["ProjectileSystem", projectileSystem],
-      ["JuiceSystem", juiceSystem],
-      ["WeaverShatterSystem", shatterSystem],
-      ["WebShatterSystem", webShatterSystem],
-      ["HapticFeedbackSystem", hapticSystem],
-      ["AudioSystem", audioSystem],
-      ["GameDirectorSystem", gameDirector],
-      ["LightingSystem", lightingSystem],
-      ["HudSyncSystem", hudSystem],
-      ["ProfilePersistenceSystem", persistenceSystem],
+    // Installer order (07 §4.10). Execution order comes from SystemSlots,
+    // not from this list; it only fixes construction order.
+    const installers: Installer[] = [
+      installCore,
+      installWorldArt,
+      installPlayer,
+      installWeaver,
+      installPacing,
+      installActorArt,
+      installFeel,
+      installAudio,
+      installUi
     ];
-    for (const [name, system] of ordered) {
-      systemManager.register(system, name);
+    const entries: SystemEntry[] = [];
+    for (const install of installers) {
+      for (const entry of install(installCtx)) entries.push(entry);
+    }
+    // Names are passed explicitly because production builds minify class names.
+    for (const entry of entries) {
+      const { order, domain } = resolveSlot(entry);
+      systemManager.register(entry.system, entry.name, domain, order);
     }
 
     const clock = new PerformanceClock();
     const scheduler = new RafScheduler();
 
-    return new Engine(canvas, broker, systemManager, clock, scheduler, runtime);
+    const engine = new Engine(canvas, broker, systemManager, clock, scheduler, runtime, hitStop);
+
+    if (import.meta.env.DEV) {
+      installDevTools({ runtime, hitStop, services, broker, systemManager, engine });
+    }
+
+    return engine;
   }
 }

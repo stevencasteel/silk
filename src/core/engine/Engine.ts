@@ -6,6 +6,7 @@ import { IScheduler } from "../loop/IScheduler";
 import { GameEvent } from "../events/GameEvents";
 import { RuntimeState } from "./RuntimeState";
 import { PauseHandler } from "./PauseHandler";
+import { HitStopDirector } from "./HitStopDirector";
 
 export class Engine {
   private loop: GameLoop;
@@ -13,6 +14,7 @@ export class Engine {
   private broker: IEventBroker;
   private runtime: RuntimeState;
   private pauseHandler: PauseHandler;
+  private hitStop: HitStopDirector;
 
   public isPaused: boolean = true;
   public gameStarted: boolean = false;
@@ -29,11 +31,13 @@ export class Engine {
     systemManager: SystemManager,
     clock: IClock,
     scheduler: IScheduler,
-    runtime: RuntimeState
+    runtime: RuntimeState,
+    hitStop?: HitStopDirector
   ) {
     this.broker = broker;
     this.systemManager = systemManager;
     this.runtime = runtime;
+    this.hitStop = hitStop ?? new HitStopDirector(runtime, broker);
     this.pauseHandler = new PauseHandler(broker, (paused) => {
       this.isPaused = paused;
     });
@@ -61,6 +65,7 @@ export class Engine {
 
       this.pauseHandler.init();
       this.initGestureHandlers();
+      this.initDevHotkeys();
 
       this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
         status: "Warming up GPU pipeline...",
@@ -91,6 +96,7 @@ export class Engine {
       this.unsubscribes[i]();
     }
     this.unsubscribes.length = 0;
+    this.hitStop.dispose();
   }
 
   public setPaused(paused: boolean): void {
@@ -108,18 +114,34 @@ export class Engine {
     );
   }
 
-  private update(dt: number): void {
-    if (this.isPaused || !this.gameStarted || this.runtime.gameFinished) return;
-
-    if (this.runtime.hitLagTimer > 0) {
-      this.runtime.hitLagTimer = Math.max(0, this.runtime.hitLagTimer - dt);
-    }
-    const scaledDt = dt * this.runtime.activeTimeScale;
-
-    this.systemManager.updateAll(scaledDt);
+  /**
+   * One fixed tick (05 §4.2). The director decays the freeze and ramps
+   * slow-mo on REAL dt and fills runtime.clock; each system then receives the
+   * dt of its time domain. `gameFinished` no longer stops the loop: it only
+   * halts the sim domain (clock.halted), so real-time systems keep running.
+   */
+  private update(realDt: number): void {
+    if (this.isPaused || !this.gameStarted) return;
+    this.hitStop.tick(realDt);
+    const c = this.runtime.clock;
+    this.systemManager.updateAll(c.simDt, c.realDt, c.halted);
   }
 
+  /** The frozen frame is exactly the contact tick: interpolation alpha forced to 1. */
   private render(alpha: number): void {
-    this.systemManager.renderAll(alpha);
+    this.systemManager.renderAll(this.runtime.clock.frozen ? 1 : alpha);
+  }
+
+  /** Dev builds: F4 holds a 0.25 s DEBUG freeze (05 §4.7) for impact-frame screenshots. */
+  private initDevHotkeys(): void {
+    if (!import.meta.env.DEV || typeof window === "undefined") return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.code === "F4" && !e.repeat) {
+        e.preventDefault();
+        this.hitStop.request(0.25, "DEBUG");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    this.unsubscribes.push(() => window.removeEventListener("keydown", onKey));
   }
 }

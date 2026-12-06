@@ -1,5 +1,5 @@
 import { EntityId } from "../core/ecs/Entity";
-import { GameEvent, GameEventMap } from "../core/events/GameEvents";
+import type { GameEventMap } from "../core/events/GameEvents";
 
 export interface ICommand {
   readonly type: string;
@@ -16,9 +16,13 @@ export interface ICommandBus {
 
 export type EventCallback<T> = (payload: T) => void;
 
+/**
+ * Generic over `keyof GameEventMap` (not the enum) so module-augmented late
+ * events (T4, e.g. "wp3:LANE_DEBUG") publish and subscribe type-safely.
+ */
 export interface IEventBroker {
-  subscribe<K extends GameEvent>(event: K, cb: EventCallback<GameEventMap[K]>): () => void;
-  publish<K extends GameEvent>(event: K, payload: GameEventMap[K]): void;
+  subscribe<K extends keyof GameEventMap>(event: K, cb: EventCallback<GameEventMap[K]>): () => void;
+  publish<K extends keyof GameEventMap>(event: K, payload: GameEventMap[K]): void;
   clear(): void;
 }
 

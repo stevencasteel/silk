@@ -6,6 +6,7 @@ import { Engine } from "./core/engine/Engine";
 import { Cursor } from "./ui/cursor/Cursor";
 import { useOverlayStore } from "./ui/hud/hudStore";
 import { GameEvent } from "./core/events/GameEvents";
+import { DebugOverlayHost } from "./debug/DebugOverlayHost";
 import "./App.css";
 
 export default function App() {
@@ -87,6 +88,7 @@ export default function App() {
         </div>
       </div>
       <Cursor />
+      <DebugOverlayHost />
     </div>
   );
 }

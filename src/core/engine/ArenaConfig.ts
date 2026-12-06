@@ -487,3 +487,8 @@ export const POST_PROCESSING_PRESETS = {
     DEFAULT_TARGET: { x: 0.0, y: 14.0, z: 0.0 }
   }
 } as const;
+
+// ===== WP0 (07 §4.5, TD12/TD13): per-domain config modules and the palette. =====
+// New keys go in their owner's module under src/core/config/, never in this file.
+export * from "../config";
+export * from "./Palette";

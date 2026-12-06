@@ -20,7 +20,10 @@ import {
   ActorCosmeticComponent,
   CollisionResponseComponent,
   BoundaryConstraintComponent,
-  CollisionStateComponent
+  CollisionStateComponent,
+  AttackStateComponent,
+  createAttackState,
+  createTetherExternalReel
 } from "../core/ecs/Components";
 import { ARENA_CONFIG, GAMEPLAY_TUNING, VISUAL_JUICE_CONFIG } from "../core/engine/ArenaConfig";
 import { createWeaverVisualMesh } from "../visual/mesh/WeaverVisualFactory";
@@ -268,8 +271,10 @@ export class EntityAssembler {
       isAttached: true,
       tension: 0.0,
       desiredLength: ARENA_CONFIG.TETHER.INITIAL_LENGTH,
-      reelVelocity: 0.0
+      reelVelocity: 0.0,
+      externalReel: createTetherExternalReel()
     });
+    context.stores.get<AttackStateComponent>("attackState").add(playerId, createAttackState());
 
     context.stores.get<HealthComponent>("health").add(playerId, {
       current: GAMEPLAY_TUNING.PLAYER.MAX_INTEGRITY,

@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
-    "check": "tsc -b && eslint ."
+    "check": "tsc -b && eslint .",
+    "lint:palette": "node scripts/check-palette.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "^7.47.0",

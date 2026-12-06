@@ -37,8 +37,10 @@ export async function bootstrapApplication(canvas: HTMLCanvasElement): Promise<E
 
     const unsubscribe = engine.eventBroker.subscribe(GameEvent.GAME_BOOT_PROGRESS, (payload) => {
       if (bootstrapId === currentBootstrapId) {
-        overlay.setBootStatus(payload.status);
-        overlay.addBootLog(payload.status);
+        if (payload.status !== undefined) {
+          overlay.setBootStatus(payload.status);
+          overlay.addBootLog(payload.status);
+        }
         if (payload.progress !== undefined) {
           overlay.setLoadingProgress(payload.progress);
         }

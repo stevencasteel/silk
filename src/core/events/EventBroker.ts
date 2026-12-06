@@ -1,21 +1,28 @@
-import { GameEvent, GameEventMap } from "./GameEvents";
+import type { GameEventMap } from "./GameEvents";
 import { IEventBroker, EventCallback } from "../../contracts/ICore";
 
+/**
+ * Synchronous typed pub/sub. Generic over `keyof GameEventMap`, so late
+ * events declared by module augmentation (T4) work without touching the enum.
+ * Delivery order is subscription order.
+ */
 export class EventBroker implements IEventBroker {
-  private listeners: { [K in GameEvent]?: Set<EventCallback<unknown>> } = {};
+  private listeners = new Map<keyof GameEventMap, Set<EventCallback<unknown>>>();
 
-  public subscribe<K extends GameEvent>(event: K, cb: EventCallback<GameEventMap[K]>): () => void {
-    if (!this.listeners[event]) {
-      this.listeners[event] = new Set<EventCallback<unknown>>();
+  public subscribe<K extends keyof GameEventMap>(event: K, cb: EventCallback<GameEventMap[K]>): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set<EventCallback<unknown>>();
+      this.listeners.set(event, set);
     }
-    this.listeners[event]!.add(cb as EventCallback<unknown>);
+    set.add(cb as EventCallback<unknown>);
     return () => {
-      this.listeners[event]?.delete(cb as EventCallback<unknown>);
+      this.listeners.get(event)?.delete(cb as EventCallback<unknown>);
     };
   }
 
-  public publish<K extends GameEvent>(event: K, payload: GameEventMap[K]): void {
-    const set = this.listeners[event];
+  public publish<K extends keyof GameEventMap>(event: K, payload: GameEventMap[K]): void {
+    const set = this.listeners.get(event);
     if (set) {
       set.forEach((cb) => {
         (cb as EventCallback<GameEventMap[K]>)(payload);
@@ -30,6 +37,6 @@ export class EventBroker implements IEventBroker {
   public clearTraffic(): void {}
 
   public clear(): void {
-    this.listeners = {};
+    this.listeners.clear();
   }
 }

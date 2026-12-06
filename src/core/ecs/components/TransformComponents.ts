@@ -1,3 +1,7 @@
+import type { TelegraphKind, WeaverVisualState } from "../../../contracts/Readouts";
+import type { SignalRole } from "../../../contracts/GameplayTypes";
+import type { PaletteToken } from "../../engine/Palette";
+
 export interface TransformComponent {
   x: number;
   y: number;
@@ -28,6 +32,7 @@ export interface ActorCosmeticComponent {
   emissiveR?: number;
   emissiveG?: number;
   emissiveB?: number;
+  /** @deprecated INT: remove (colour comes from visualState + palette tokens). */
   emissiveHue?: string;
   targetScaleX: number;
   targetScaleY: number;
@@ -50,4 +55,15 @@ export interface ActorCosmeticComponent {
   gaitFrequency?: number;
   gaitTuck?: number;
   hitFlashTimer?: number;
+  // ---- WP0 contract fields (07 §4.6) ----------------------------------------
+  /** Weaver: written by WP2, drawn by WP7. */
+  visualState?: WeaverVisualState;
+  /** Weaver: active telegraph kind (WP2), drawn by WP7. */
+  telegraph?: TelegraphKind | null;
+  /** Semantic role (Signal Assist outlines). */
+  signal?: SignalRole;
+  /** Rim flash requested by WP4 presets, decayed on sim time by WP7 dressing. */
+  rimFlashToken?: PaletteToken;
+  rimFlashTimer?: number;
+  rimFlashIntensity?: number;
 }
