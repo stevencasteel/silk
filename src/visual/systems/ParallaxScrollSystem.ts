@@ -23,6 +23,8 @@ export class ParallaxScrollSystem implements ISystem {
   private scrollSpeed: number = ARENA_CONFIG.SCROLL_SPEED.BASE;
 
   private cachedScrollables: BABYLON.AbstractMesh[] | null = null;
+  private cameraLocked: { mesh: BABYLON.AbstractMesh; baseY: number }[] | null = null;
+  private scrollingTextures: BABYLON.Texture[] = [];
   private hitStopTimer = 0.0;
   private _tracker = new SubscriptionTracker();
 
@@ -128,16 +130,37 @@ export class ParallaxScrollSystem implements ISystem {
     const defaultCameraY = POST_PROCESSING_PRESETS.CAMERA.DEFAULT_POS.y;
     const cameraYOffset = scene.activeCamera ? scene.activeCamera.position.y - defaultCameraY : 0.0;
 
-    const leftWall = scene.getMeshByName("leftWall");
-    const rightWall = scene.getMeshByName("rightWall");
-    const backdropWall = scene.getMeshByName("shaftBackdropWall");
-    if (leftWall && rightWall) {
-      const defaultWallY = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT * 0.1;
-      leftWall.position.y = defaultWallY + cameraYOffset;
-      rightWall.position.y = defaultWallY + cameraYOffset;
-      if (backdropWall) {
-        backdropWall.position.y = defaultWallY + cameraYOffset;
+    if (!this.cameraLocked) {
+      this.cameraLocked = [];
+      for (const name of ["leftWall", "rightWall", "shaftBackdropWall"]) {
+        const m = scene.getMeshByName(name);
+        if (m) this.cameraLocked.push({ mesh: m, baseY: ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT * 0.1 });
       }
+      for (const m of scene.meshes) {
+        if (m.metadata?.type === "camera_locked") {
+          this.cameraLocked.push({ mesh: m, baseY: m.metadata.initialY });
+        }
+      }
+      // Concrete on the walls and back wall slides with the shaft, so the
+      // surfaces themselves read as moving rather than as a static backdrop.
+      this.scrollingTextures = [];
+      for (const name of ["wallMat", "shaftBackdropMat"]) {
+        const mat = scene.getMaterialByName(name) as BABYLON.PBRMaterial | null;
+        if (!mat) continue;
+        for (const t of [mat.albedoTexture, mat.bumpTexture, mat.metallicTexture]) {
+          if (t instanceof BABYLON.Texture) this.scrollingTextures.push(t);
+        }
+      }
+    }
+    for (let i = 0; i < this.cameraLocked.length; i++) {
+      const c = this.cameraLocked[i];
+      c.mesh.position.y = c.baseY + cameraYOffset;
+    }
+    const wallHeight = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT;
+    for (let i = 0; i < this.scrollingTextures.length; i++) {
+      const t = this.scrollingTextures[i];
+      // Offset is in texture repeats: world units / height * repeats over that height.
+      t.vOffset = (((interpolatedOffset - cameraYOffset) / wallHeight) * t.vScale) % 1;
     }
 
     if (!this.cachedScrollables) {
@@ -158,5 +181,7 @@ export class ParallaxScrollSystem implements ISystem {
   public dispose(): void {
     this._tracker.clear();
     this.cachedScrollables = null;
+    this.cameraLocked = null;
+    this.scrollingTextures = [];
   }
 }

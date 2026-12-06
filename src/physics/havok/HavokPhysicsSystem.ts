@@ -45,30 +45,14 @@ export class HavokPhysicsSystem implements ISystem {
       });
       try {
         if (!HavokPhysicsSystem.havokInstance) {
-          const HAVOK_TIMEOUT_MS = 3000;
-          let havokInstance;
-          try {
-            havokInstance = await withTimeout(
-              HavokPhysics({ locateFile: () => "HavokPhysics.wasm" }),
-              HAVOK_TIMEOUT_MS,
-              "Local HavokPhysics.wasm timed out"
-            );
-          } catch {
-            this.context.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-              status: "Falling back to backup physics engine..."
-            });
-            try {
-              havokInstance = await withTimeout(
-                HavokPhysics({
-                  locateFile: () => "https://cdn.babylonjs.com/havok/HavokPhysics.wasm"
-                }),
-                HAVOK_TIMEOUT_MS,
-                "CDN HavokPhysics.wasm timed out"
-              );
-            } catch {
-              throw new Error("HavokPhysics failed to load from both local and CDN sources");
-            }
-          }
+          const HAVOK_TIMEOUT_MS = 10000;
+          // Served next to index.html (public/), so it also works offline and
+          // inside sandboxed hosts that block third-party CDNs.
+          const havokInstance = await withTimeout(
+            HavokPhysics({ locateFile: () => new URL("HavokPhysics.wasm", document.baseURI).href }),
+            HAVOK_TIMEOUT_MS,
+            "HavokPhysics.wasm timed out"
+          );
           HavokPhysicsSystem.havokInstance = havokInstance;
         }
 

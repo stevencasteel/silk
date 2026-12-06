@@ -92,15 +92,24 @@ export async function decoratePlayerSilkVisual(
 
   const textureGen = new ProceduralTextureGenerator();
 
+  // Silk is a dielectric fibre: its look is a soft sheen plus long, stretched
+  // highlights running along the threads (anisotropic specular).
   const silkMat = new BABYLON.PBRMaterial("playerSilkMat", scene);
-  silkMat.metallic = 0.92;
-  silkMat.roughness = 0.08;
-  silkMat.albedoColor = new BABYLON.Color3(0.95, 0.95, 1.0);
+  // Scalars are 1: the ORM texture carries the real metal/roughness values.
+  silkMat.metallic = 1.0;
+  silkMat.roughness = 1.0;
+  silkMat.albedoColor = new BABYLON.Color3(0.92, 0.92, 1.0);
+  silkMat.anisotropy.isEnabled = true;
+  silkMat.anisotropy.intensity = 0.85;
+  silkMat.anisotropy.direction = new BABYLON.Vector2(0, 1);
 
   const bandMat = new BABYLON.PBRMaterial("playerBandMat", scene);
-  bandMat.metallic = 0.95;
-  bandMat.roughness = 0.06;
+  bandMat.metallic = 1.0;
+  bandMat.roughness = 1.0;
   bandMat.albedoColor = new BABYLON.Color3(1.0, 1.0, 1.0);
+  bandMat.anisotropy.isEnabled = true;
+  bandMat.anisotropy.intensity = 0.9;
+  bandMat.anisotropy.direction = new BABYLON.Vector2(1, 0);
 
   await Promise.all([
     applyProceduralTextures(textureGen, "silkFiber", scene, silkMat, {
@@ -108,25 +117,25 @@ export async function decoratePlayerSilkVisual(
       noiseScale: 40.0,
       bumpStrength: 3.2,
       baseColor: new BABYLON.Color3(0.95, 0.95, 1.0),
-      roughnessMin: 0.05,
-      roughnessMax: 0.12,
-      metallic: 0.92
+      roughnessMin: 0.32,
+      roughnessMax: 0.5,
+      metallic: 0.04
     }),
     applyProceduralTextures(textureGen, "silkBand", scene, bandMat, {
       resolution: 256,
       noiseScale: 30.0,
       bumpStrength: 2.8,
       baseColor: new BABYLON.Color3(1.0, 1.0, 1.0),
-      roughnessMin: 0.04,
-      roughnessMax: 0.1,
-      metallic: 0.95
+      roughnessMin: 0.2,
+      roughnessMax: 0.32,
+      metallic: 0.08
     })
   ]);
 
   silkMat.sheen.isEnabled = true;
-  silkMat.sheen.intensity = 0.95;
-  silkMat.sheen.roughness = 0.05;
-  silkMat.sheen.color = new BABYLON.Color3(1.0, 1.0, 1.0);
+  silkMat.sheen.intensity = 0.8;
+  silkMat.sheen.roughness = 0.35;
+  silkMat.sheen.color = new BABYLON.Color3(0.9, 0.85, 1.0);
   silkMat.emissiveColor = new BABYLON.Color3(0.1, 0.0, 0.2);
   silkMat.enableSpecularAntiAliasing = true;
   silkMat.forceIrradianceInFragment = true;

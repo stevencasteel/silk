@@ -20,7 +20,15 @@ export class PlayerInputSystem implements ISystem {
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
     window.addEventListener("pointercancel", this.handlePointerCancel);
+    // Keys held while the window loses focus never get a keyup: clear them,
+    // or the cocoon keeps steering after alt-tab.
+    window.addEventListener("blur", this.handleBlur);
   }
+
+  private handleBlur = (): void => {
+    this.keysPressed = {};
+    this.activePointers.clear();
+  };
 
   public update(): void {
     const inputStore = this.context.stores.get<InputIntentComponent>("input");
@@ -74,6 +82,7 @@ export class PlayerInputSystem implements ISystem {
     window.removeEventListener("pointermove", this.handlePointerMove);
     window.removeEventListener("pointerup", this.handlePointerUp);
     window.removeEventListener("pointercancel", this.handlePointerCancel);
+    window.removeEventListener("blur", this.handleBlur);
     this.keysPressed = {};
     this.activePointers.clear();
   }

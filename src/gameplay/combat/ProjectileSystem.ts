@@ -409,19 +409,7 @@ export class ProjectileSystem implements ISystem {
         vel.x = (dx / dist) * speed;
 vel.y = (dy / dist) * speed;
 
-        const scene = this.context.visualQuery.getScene();
-        if (scene) {
-          const muzzleLight = new BABYLON.PointLight("muzzleFlashLight", new BABYLON.Vector3(trans.x, trans.y, 0), scene);
-          muzzleLight.intensity = 12.0;
-          muzzleLight.range = 16.0;
-          muzzleLight.diffuse = new BABYLON.Color3(0.95, 0.98, 1.0);
-          setTimeout(() => {
-            if (!scene.isDisposed) {
-              muzzleLight.dispose();
-            }
-          }, 35);
-        }
-
+        // The muzzle flash light comes from LightingSystem's pooled fx light.
         const muzzleReqStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
         if (muzzleReqStore) {
           const reqId = this.context.world.create();

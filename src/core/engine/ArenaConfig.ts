@@ -1,3 +1,4 @@
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 export const CANONICAL_UNITS = {
   SPATIAL: {
     METERS_PER_UNIT: 1.0
@@ -437,6 +438,33 @@ export const CAMERA_TUNING = {
   NORMAL_LERP: 0.06,
   MIN_SCROLL_Y: -80.0,
   MAX_SCROLL_Y: 0.0
+} as const;
+
+/**
+ * The eight-light rig owned by LightingSystem. Colors are linear RGB.
+ * MAX_LIGHTS is applied to every material so no light is silently dropped.
+ */
+export const LIGHTING_RIG = {
+  MAX_LIGHTS: 8,
+  ENVIRONMENT_INTENSITY: 0.9,
+  KEY: { INTENSITY: 2.8, COLOR: new Color3(1.0, 0.95, 0.9) },
+  RIM: { INTENSITY: 2.6, COLOR: new Color3(0.55, 0.8, 1.0) },
+  AMBIENT: {
+    INTENSITY: 0.5,
+    SKY: new Color3(0.55, 0.6, 0.85),
+    GROUND: new Color3(0.22, 0.05, 0.3)
+  },
+  UPLIGHT: { INTENSITY: 240, COLOR: new Color3(0.42, 0.12, 0.85) },
+  WEAVER: { INTENSITY: 28, RANGE: 16 },
+  WEAVER_KEY: { INTENSITY: 260, RANGE: 34, COLOR: new Color3(1.0, 0.92, 0.95) },
+  PLAYER: {
+    BASE_INTENSITY: 6,
+    TENSION_INTENSITY: 38,
+    RANGE: 11,
+    STAGE1: new Color3(0.13, 0.77, 0.37),
+    STAGE2: new Color3(0.92, 0.7, 0.03),
+    STAGE3: new Color3(0.94, 0.27, 0.27)
+  }
 } as const;
 
 export const POST_PROCESSING_PRESETS = {

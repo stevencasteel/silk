@@ -76,15 +76,31 @@ function createWeaverMaterial(
   options?: { shear?: boolean; gradient?: boolean; noise?: boolean }
 ): CustomPBRMaterial {
   const mat = new BABYLON.PBRMaterial(name, scene) as CustomPBRMaterial;
-  mat.albedoColor = color;
-  mat.metallic = metallic;
-  mat.roughness = roughness;
+  // Chitin, not chrome: a dark dielectric base under a glossy lacquer with a
+  // thin-film interference layer, like a beetle shell. A near-black mirror
+  // (the old 0.98 metallic / 0.06 roughness) reflects only the dark shaft
+  // and reads as a silhouette. The arguments are kept as the "chrome" end of
+  // the blend so the original tuning still steers the result.
+  mat.albedoColor = color.scale(1.9);
+  // Scalars are 1: the procedural ORM texture carries metal/roughness
+  // (see the CHITIN ranges below); these args only seed the fallback.
+  void metallic;
+  void roughness;
+  mat.metallic = 1.0;
+  mat.roughness = 1.0;
 
   if (enableClearCoat) {
     mat.clearCoat.isEnabled = true;
-    mat.clearCoat.intensity = 0.95;
-    mat.clearCoat.roughness = 0.02;
+    mat.clearCoat.intensity = 1.0;
+    mat.clearCoat.roughness = 0.05;
+    mat.clearCoat.indexOfRefraction = 1.6;
   }
+
+  mat.iridescence.isEnabled = true;
+  mat.iridescence.intensity = enableClearCoat ? 0.85 : 0.55;
+  mat.iridescence.indexOfRefraction = 1.35;
+  mat.iridescence.minimumThickness = 260;
+  mat.iridescence.maximumThickness = 620;
 
   mat.enableSpecularAntiAliasing = true;
   mat.forceIrradianceInFragment = true;
@@ -201,9 +217,9 @@ export async function decorateWeaverVisual(
       noiseScale: 18.0,
       bumpStrength: 1.65,
       baseColor: imperialPurple,
-      roughnessMin: 0.05,
-      roughnessMax: 0.15,
-      metallic: 0.98,
+      roughnessMin: 0.26,
+      roughnessMax: 0.48,
+      metallic: 0.3,
       ridgeStrength: 0.13,
       ridgeScale: 0.54,
       ridgeDirectionX: 0.25,
@@ -215,9 +231,9 @@ export async function decorateWeaverVisual(
       noiseScale: 16.0,
       bumpStrength: 1.85,
       baseColor: new BABYLON.Color3(imperialPurple.r * 1.6, imperialPurple.g, imperialPurple.b * 1.6),
-      roughnessMin: 0.05,
-      roughnessMax: 0.15,
-      metallic: 0.95,
+      roughnessMin: 0.22,
+      roughnessMax: 0.42,
+      metallic: 0.3,
       ridgeStrength: 0.18,
       ridgeScale: 0.48,
       ridgeDirectionX: 0.12,
@@ -229,9 +245,9 @@ export async function decorateWeaverVisual(
       noiseScale: 26.0,
       bumpStrength: 1.55,
       baseColor: new BABYLON.Color3(0.06, 0.0, 0.1),
-      roughnessMin: 0.03,
-      roughnessMax: 0.12,
-      metallic: 0.98,
+      roughnessMin: 0.3,
+      roughnessMax: 0.55,
+      metallic: 0.35,
       ridgeStrength: 0.22,
       ridgeScale: 1.15,
       ridgeDirectionX: 0.08,
@@ -243,9 +259,9 @@ export async function decorateWeaverVisual(
       noiseScale: 18.0,
       bumpStrength: 1.65,
       baseColor: imperialPurple,
-      roughnessMin: 0.05,
-      roughnessMax: 0.15,
-      metallic: 0.98,
+      roughnessMin: 0.26,
+      roughnessMax: 0.48,
+      metallic: 0.3,
       ridgeStrength: 0.13,
       ridgeScale: 0.54,
       ridgeDirectionX: 0.25,
