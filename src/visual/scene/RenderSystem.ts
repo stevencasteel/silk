@@ -188,7 +188,7 @@ export class RenderSystem implements ISystem {
     glow.intensity = 0.85;
     // Only small emissive accents glow. Large emissive surfaces (the Weaver's
     // abdomen, health-bug cores, the cocoon) would bloom into flat blobs.
-    const glowNames = /^(leftTick|rightTick|spike|head_spike|spikeL|spikeR|eye|eyeL|eyeR|weaver_eye|foot|footL|footR|ring|stripL|stripR|hLineL|hLineR|heal_particle|juiceParticle|girder_lamp|tether)/;
+    const glowNames = /^(leftTick|rightTick|spike|head_spike|spikeL|spikeR|eye|eyeL|eyeR|weaver_eye|foot|footL|footR|ring|stripL|stripR|hLineL|hLineR|heal_particle|girder_lamp|tether)/;
     glow.customEmissiveColorSelector = (mesh, _subMesh, material, result) => {
       const emissive = (material as BABYLON.Material & { emissiveColor?: BABYLON.Color3 }).emissiveColor;
       if (emissive && glowNames.test(mesh.name)) {
@@ -300,7 +300,7 @@ export class RenderSystem implements ISystem {
   public render(): void {
     const scene = this.scene;
     const engine = this.engine;
-    if (!scene || !engine) return;
+    if (!scene || !engine || !scene.activeCamera) return;
 
     if (this.pipeline) {
       const ip = this.pipeline.imageProcessing;

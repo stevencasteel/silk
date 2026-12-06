@@ -69,7 +69,7 @@ import { HealthBugSystem } from "../gameplay/player/HealthBugSystem";
 import { SpikeBugSystem } from "../gameplay/player/SpikeBugSystem";
 import { TutorialSystem } from "../gameplay/player/TutorialSystem";
 import { TetherStrainSystem } from "../gameplay/player/TetherStrainSystem";
-import { HavokPhysicsSystem } from "../physics/havok/HavokPhysicsSystem";
+import { KinematicCommitSystem } from "../physics/systems/KinematicCommitSystem";
 import { ParallaxScrollSystem } from "../visual/systems/ParallaxScrollSystem";
 import { EntityInterpolationSystem } from "../visual/systems/EntityInterpolationSystem";
 import { VisualStateDressingSystem } from "../visual/systems/VisualStateDressingSystem";
@@ -183,7 +183,7 @@ export class CompositionRoot {
     const hapticSystem = new HapticFeedbackSystem(context);
     const audioSystem = new AudioSystem(context);
 
-    const physicsSystem = new HavokPhysicsSystem(context);
+    const physicsSystem = new KinematicCommitSystem(context);
     const kinematicIntegrationSystem = new KinematicIntegrationSystem(context);
     const environmentClampingSystem = new EnvironmentClampingSystem(context);
     const collisionResolutionSystem = new CollisionResolutionSystem(context);
@@ -236,7 +236,7 @@ export class CompositionRoot {
       ["EntitySpawnerSystem", spawner],
       ["RenderSystem", renderSystem],
       ["TransformHistorySystem", transformHistory],
-      ["HavokPhysicsSystem", physicsSystem],
+      ["KinematicCommitSystem", physicsSystem],
       ["KinematicIntegrationSystem", kinematicIntegrationSystem],
       ["EnvironmentClampingSystem", environmentClampingSystem],
       ["CollisionResolutionSystem", collisionResolutionSystem],

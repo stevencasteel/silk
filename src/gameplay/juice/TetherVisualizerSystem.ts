@@ -201,9 +201,11 @@ export class TetherVisualizerSystem implements ISystem {
       if (pNode) {
         const height = ARENA_CONFIG.ENTITY.PLAYER_HEIGHT;
         this._localHeadTop.set(0, height / 2, 0);
+        // The interpolation pass just moved the node; refresh its matrix so
+        // the thread attaches to this frame's cocoon, not last frame's.
         BABYLON.Vector3.TransformCoordinatesToRef(
           this._localHeadTop,
-          pNode.getWorldMatrix(),
+          pNode.computeWorldMatrix(true),
           this.scratchPlayer
         );
       } else {

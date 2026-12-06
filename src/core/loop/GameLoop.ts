@@ -3,6 +3,8 @@ import { IScheduler } from "./IScheduler";
 
 export class GameLoop {
   private isRunning: boolean = false;
+  /** True between start() and stop(): visibility changes only pause/resume within that window. */
+  private wanted: boolean = false;
   private lastTime: number = 0;
   private accumulator: number = 0;
   private readonly fixedStep: number = 1 / 60;
@@ -29,7 +31,12 @@ export class GameLoop {
   }
 
   public start(): void {
-    if (this.isRunning) return;
+    this.wanted = true;
+    this.resume();
+  }
+
+  private resume(): void {
+    if (this.isRunning || !this.wanted) return;
     this.isRunning = true;
     this.lastTime = this.clock.now();
     this.accumulator = 0;
@@ -37,6 +44,11 @@ export class GameLoop {
   }
 
   public stop(): void {
+    this.wanted = false;
+    this.pause();
+  }
+
+  private pause(): void {
     this.isRunning = false;
     this.scheduler.stop();
   }
@@ -63,10 +75,12 @@ export class GameLoop {
   }
 
   private handleVisibilityChange = (): void => {
+    // Never start the loop here: a tab becoming visible mid-boot used to
+    // start rendering before the camera and scene existed.
     if (document.hidden) {
-      this.stop();
+      this.pause();
     } else {
-      this.start();
+      this.resume();
     }
   };
 

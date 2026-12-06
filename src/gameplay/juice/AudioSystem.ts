@@ -59,7 +59,6 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
   public async init(): Promise<void> {
     const urls = [
       "sfx/tether_ratchet.mp3",
-      "sfx/web_impact.mp3",
       "sfx/boss_hit_spider_sounds.mp3",
       "sfx/boss_boing.mp3",
       "sfx/web_shot.mp3",
@@ -314,9 +313,12 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       this._noise = new Tone.Noise("white").connect(this._filter);
 
       const getPlayer = (url: string, loop = false, fadeIn = 0, fadeOut = 0) => {
+        // Only build players for files that actually loaded: a Player given a
+        // bare URL retries the fetch and throws an unhandled rejection if it's missing.
         const preloaded = this._preloadedBuffers.get(url);
+        if (!preloaded) return null;
         return new Tone.Player({
-          url: preloaded || url,
+          url: preloaded,
           loop,
           autostart: false,
           fadeIn,
@@ -325,7 +327,8 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       };
 
       this._ratchetPlayer = getPlayer("sfx/tether_ratchet.mp3", true, 0.05, 0.05);
-      this._webImpactPlayer = getPlayer("sfx/web_impact.mp3");
+      // sfx/web_impact.mp3 was never added to the repo; web hits use web_splat instead.
+      this._webImpactPlayer = getPlayer("sfx/web_splat.mp3");
       this._spiderSoundsPlayer = getPlayer("sfx/boss_hit_spider_sounds.mp3");
       this._boingPlayer = getPlayer("sfx/boss_boing.mp3");
       this._webShotPlayer = getPlayer("sfx/web_shot.mp3");
@@ -520,12 +523,31 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     }
   }
 
+  private _lastSynthStart = 0;
+
+  /**
+   * Monophonic Tone.Synth throws if two notes start at the same instant
+   * (two UI cues in one frame, or a delayed note colliding with a new one).
+   * Nudge each start just past the previous one and never let it escape.
+   */
+  private synthNote(note: string, duration: string, at?: number | string): void {
+    if (!this._synth) return;
+    const requested = typeof at === "number" ? at : Tone.now() + (typeof at === "string" ? parseFloat(at) || 0 : 0);
+    const time = Math.max(requested, this._lastSynthStart + 0.005);
+    this._lastSynthStart = time;
+    try {
+      this._synth.triggerAttackRelease(note, duration, time);
+    } catch {
+      // A dropped UI blip is better than an uncaught error.
+    }
+  }
+
   private playTickSound(): void {
     if (!this._isInitialized || !this._synth) return;
     try {
       this._synth.envelope.attack = 0.001;
       this._synth.envelope.decay = 0.04;
-      this._synth.triggerAttackRelease("A5", "16n");
+      this.synthNote("A5", "16n");
     } catch {
       // Defensive catch-all
     }
@@ -536,9 +558,9 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     try {
       this._synth.envelope.attack = 0.01;
       this._synth.envelope.decay = 0.15;
-      this._synth.triggerAttackRelease("A4", "8n");
+      this.synthNote("A4", "8n");
       setTimeout(() => {
-        if (this._synth) this._synth.triggerAttackRelease("E5", "8n");
+        this.synthNote("E5", "8n");
       }, 80);
     } catch {
       // Defensive catch-all
@@ -550,7 +572,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     try {
       this._synth.envelope.attack = 0.002;
       this._synth.envelope.decay = 0.25;
-      this._synth.triggerAttackRelease("G6", "4n");
+      this.synthNote("G6", "4n");
     } catch {
       // Defensive catch-all
     }
@@ -565,7 +587,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
 
       this._synth.envelope.attack = 0.05;
       this._synth.envelope.decay = 0.3;
-      this._synth.triggerAttackRelease("E5", "4n", "+0.05");
+      this.synthNote("E5", "4n", "+0.05");
     } catch {
       // Defensive catch-all
     }
@@ -587,7 +609,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       const now = Tone.now();
       const notes = ["C5", "E5", "G5", "C6", "E6"];
       notes.forEach((note, idx) => {
-        this._synth?.triggerAttackRelease(note, "8n", now + idx * 0.05);
+        this.synthNote(note, "8n", now + idx * 0.05);
       });
     } catch {
       // Defensive catch-all
@@ -610,7 +632,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       const now = Tone.now();
       const notes = ["G3", "E3", "C3"];
       notes.forEach((note, idx) => {
-        this._synth?.triggerAttackRelease(note, "4n", now + idx * 0.25);
+        this.synthNote(note, "4n", now + idx * 0.25);
       });
     } catch {
       // Defensive catch-all
