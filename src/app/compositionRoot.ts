@@ -1,4 +1,5 @@
 import { Engine } from "../core/engine/Engine";
+import { ISystem } from "../contracts/ISystem";
 import { EventBroker } from "../core/events/EventBroker";
 import { SystemManager } from "../core/systems/SystemManager";
 import { CommandBus } from "../core/commands/CommandBus";
@@ -227,44 +228,53 @@ export class CompositionRoot {
     const persistenceSystem = new ProfilePersistenceSystem(context);
 
 
-    systemManager.register(spawner);
-    systemManager.register(renderSystem);
-    systemManager.register(transformHistory);
-    systemManager.register(physicsSystem);
-    systemManager.register(kinematicIntegrationSystem);
-    systemManager.register(environmentClampingSystem);
-    systemManager.register(collisionResolutionSystem);
-    systemManager.register(inputSystem);
-    systemManager.register(weaverBrain);
-    systemManager.register(weaverActionSystem);
-    systemManager.register(playerKinematics);
-    systemManager.register(tetherReeling);
-    systemManager.register(playerAnimation);
-    systemManager.register(weaverTraversalSystem);
-    systemManager.register(environmentCollision);
-    systemManager.register(strainCollision);
-    systemManager.register(wallBugSystem);
-    systemManager.register(healthBugSystem);
-    systemManager.register(spikeBugSystem);
-    systemManager.register(tutorialSystem);
-    systemManager.register(parallaxScroll);
-    systemManager.register(interpolationSystem);
-    systemManager.register(dressingSystem);
-    systemManager.register(legAnimationSystem);
-    systemManager.register(tetherVisualizer);
-    systemManager.register(cameraSystem);
-    systemManager.register(combatSystem);
-    systemManager.register(healthSystem);
-    systemManager.register(projectileSystem);
-    systemManager.register(juiceSystem);
-    systemManager.register(shatterSystem);
-    systemManager.register(webShatterSystem);
-    systemManager.register(hapticSystem);
-    systemManager.register(audioSystem);
-    systemManager.register(gameDirector);
-    systemManager.register(lightingSystem);
-    systemManager.register(hudSystem);
-    systemManager.register(persistenceSystem);
+    // Registration order is the tie-breaker inside a phase, so it matters:
+    // within RenderSync, EntityInterpolation must run before anything that reads
+    // interpolated node positions (camera, lighting, tether, dressing).
+    // Names are passed explicitly because production builds minify class names.
+    const ordered: [string, ISystem][] = [
+      ["EntitySpawnerSystem", spawner],
+      ["RenderSystem", renderSystem],
+      ["TransformHistorySystem", transformHistory],
+      ["HavokPhysicsSystem", physicsSystem],
+      ["KinematicIntegrationSystem", kinematicIntegrationSystem],
+      ["EnvironmentClampingSystem", environmentClampingSystem],
+      ["CollisionResolutionSystem", collisionResolutionSystem],
+      ["PlayerInputSystem", inputSystem],
+      ["WeaverBrainSystem", weaverBrain],
+      ["WeaverActionSystem", weaverActionSystem],
+      ["PlayerKinematicsSystem", playerKinematics],
+      ["TetherReelingSystem", tetherReeling],
+      ["PlayerAnimationSystem", playerAnimation],
+      ["WeaverTraversalSystem", weaverTraversalSystem],
+      ["VerticalBoundarySystem", environmentCollision],
+      ["TetherStrainSystem", strainCollision],
+      ["WallBugSystem", wallBugSystem],
+      ["HealthBugSystem", healthBugSystem],
+      ["SpikeBugSystem", spikeBugSystem],
+      ["TutorialSystem", tutorialSystem],
+      ["ParallaxScrollSystem", parallaxScroll],
+      ["EntityInterpolationSystem", interpolationSystem],
+      ["VisualStateDressingSystem", dressingSystem],
+      ["LegJointAnimationSystem", legAnimationSystem],
+      ["TetherVisualizerSystem", tetherVisualizer],
+      ["CameraSystem", cameraSystem],
+      ["CombatSystem", combatSystem],
+      ["HealthSystem", healthSystem],
+      ["ProjectileSystem", projectileSystem],
+      ["JuiceSystem", juiceSystem],
+      ["WeaverShatterSystem", shatterSystem],
+      ["WebShatterSystem", webShatterSystem],
+      ["HapticFeedbackSystem", hapticSystem],
+      ["AudioSystem", audioSystem],
+      ["GameDirectorSystem", gameDirector],
+      ["LightingSystem", lightingSystem],
+      ["HudSyncSystem", hudSystem],
+      ["ProfilePersistenceSystem", persistenceSystem],
+    ];
+    for (const [name, system] of ordered) {
+      systemManager.register(system, name);
+    }
 
     const clock = new PerformanceClock();
     const scheduler = new RafScheduler();

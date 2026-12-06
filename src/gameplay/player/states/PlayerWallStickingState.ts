@@ -93,7 +93,7 @@ export class PlayerWallStickingState implements IPlayerState {
 
       reqStore.add(sparkReqId, {
         strategy: this._sparksStrategy,
-        x: trav.wallDir * target.x,
+        x: target.x,
         y: target.y,
         z: 0
       });

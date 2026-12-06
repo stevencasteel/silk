@@ -4,7 +4,7 @@ import { TransformComponent } from "../../core/ecs/Components";
 import { SystemContext } from "../../core/engine/SystemContext";
 
 export class TransformHistorySystem implements ISystem {
-  readonly phase = SystemPhase.Gameplay;
+  readonly phase = SystemPhase.PreStep;
 
   constructor(private context: SystemContext) {}
 

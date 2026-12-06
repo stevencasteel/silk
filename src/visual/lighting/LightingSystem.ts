@@ -144,7 +144,7 @@ if (!this.weaverLight) return;
     // Duck direct lights
     for (let i = 0; i < this.sceneLights.length; i++) {
       const item = this.sceneLights[i];
-      if (item.light && !item.light.isDisposed) {
+      if (item.light && !item.light.isDisposed()) {
         item.light.intensity = item.baseIntensity * this.duckIntensity;
       }
     }

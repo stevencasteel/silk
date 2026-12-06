@@ -68,9 +68,7 @@ export class HudSyncSystem implements ISystem, IUpdateable {
           tension
         );
         overlayStore.setTraversalHint(stateHints.text, stateHints.color, stateHints.opacity);
-
-        const evt = new CustomEvent("silk-tension-render-tick", { detail: { tension } });
-        window.dispatchEvent(evt);
+        // The HUD gauge is driven by PlayerKinematicsSystem's "silk-tension-render-tick".
       })
     );
 

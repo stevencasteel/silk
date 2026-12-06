@@ -2,7 +2,11 @@ import { triggerMeshFadeIn } from "../../core/utils/EngineUtils";
 import * as BABYLON from "@babylonjs/core";
 import { SystemContext } from "../../core/engine/SystemContext";
 import { EntityId } from "../../core/ecs/Entity";
-import { FaunaVisualFactory } from "../../visual/mesh/FaunaVisualFactory";
+import {
+  FaunaVisualFactory,
+  HealthBugVariant,
+  HealthBugVisual
+} from "../../visual/mesh/FaunaVisualFactory";
 import {
   TransformComponent,
   HealthBugComponent,
@@ -14,6 +18,7 @@ import {
 export interface PooledBug {
   entityId: EntityId;
   rootNode: BABYLON.TransformNode;
+  visual: HealthBugVisual;
   active: boolean;
 }
 
@@ -33,7 +38,8 @@ export class HealthBugPool {
     for (let i = 0; i < this.POOL_SIZE; i++) {
       const bugId = this.context.world.create();
 
-      const rootNode = FaunaVisualFactory.buildHealthBug(bugId, this.scene, "NORMAL");
+      const visual = FaunaVisualFactory.buildHealthBug(bugId, this.scene);
+      const rootNode = visual.root;
       rootNode.setEnabled(false);
       rootNode.position.set(0, -999, 0);
 
@@ -42,6 +48,7 @@ export class HealthBugPool {
       this.bugPool.push({
         entityId: bugId,
         rootNode,
+        visual,
         active: false
       });
     }
@@ -51,16 +58,13 @@ export class HealthBugPool {
     startX: number,
     startY: number,
     calculatedPauseY: number,
-    variant: "NORMAL" | "SPIKED_TOP" | "SPIKED_RIGHT" | "SPIKED_BOTTOM" | "SPIKED_LEFT"
+    variant: HealthBugVariant
   ): EntityId {
     const pBug = this.bugPool.find((p) => !p.active);
     if (!pBug) return -1;
 
-    this.context.visualRegistration.unregisterTransformNode(pBug.entityId);
-    pBug.rootNode.dispose();
-
-    pBug.rootNode = FaunaVisualFactory.buildHealthBug(pBug.entityId, this.scene, variant);
-    this.context.visualRegistration.registerTransformNode(pBug.entityId, pBug.rootNode);
+    // Reconfigure the pooled model in place: no meshes or materials are created.
+    pBug.visual.setVariant(variant);
 
     pBug.rootNode.position.set(startX, startY, 1.5);
     pBug.rootNode.setEnabled(true);

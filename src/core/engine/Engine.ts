@@ -6,17 +6,6 @@ import { IScheduler } from "../loop/IScheduler";
 import { GameEvent } from "../events/GameEvents";
 import { RuntimeState } from "./RuntimeState";
 import { PauseHandler } from "./PauseHandler";
-import { ISystem } from "../../contracts/ISystem";
-import * as BABYLON from "@babylonjs/core";
-
-interface SystemManagerPrivateAccess {
-  systems: ISystem[];
-}
-
-interface RenderSystemPrivateAccess {
-  scene: BABYLON.Scene | null;
-  engine: BABYLON.Engine | null;
-}
 
 export class Engine {
   private loop: GameLoop;
@@ -56,37 +45,6 @@ export class Engine {
     );
   }
 
-  private verifySystemsReady(): boolean {
-    try {
-      if (!this.systemManager) return false;
-
-      const manager = this.systemManager as unknown as SystemManagerPrivateAccess;
-      if (!manager.systems) return false;
-
-      const renderSystem = manager.systems.find(
-        (s) => s.constructor.name === "RenderSystem"
-      ) as unknown as RenderSystemPrivateAccess | undefined;
-      
-      if (!renderSystem) return false;
-
-      const scene = renderSystem.scene;
-      if (!scene) return false;
-
-      if (!scene.isReady()) {
-        return false;
-      }
-
-      if (!scene.activeCamera) {
-        return false;
-      }
-
-      return true;
-    } catch (err) {
-      console.warn("Pre-flight system check warning:", err);
-      return false;
-    }
-  }
-
   public async start(): Promise<void> {
     try {
       this.isPaused = true;
@@ -104,42 +62,12 @@ export class Engine {
       this.pauseHandler.init();
       this.initGestureHandlers();
 
-      let verified = false;
-      for (let attempt = 0; attempt < 10; attempt++) {
-        if (this.verifySystemsReady()) {
-          verified = true;
-          break;
-        }
-        this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-          status: `Verifying systems (Attempt ${attempt + 1}/10)...`,
-          progress: 0.9 + (attempt / 10) * 0.1,
-          phase: 3
-        });
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-
-      if (!verified) {
-        console.warn("[Engine Pre-flight] Systems ready check timed out, proceeding with fallback.");
-      }
-
-      const manager = this.systemManager as unknown as SystemManagerPrivateAccess;
-      if (manager.systems) {
-        const renderSystem = manager.systems.find(
-          (s) => s.constructor.name === "RenderSystem"
-          ) as unknown as RenderSystemPrivateAccess | undefined;
-        
-        if (renderSystem) {
-          const scene = renderSystem.scene;
-          const engine = renderSystem.engine;
-          if (scene && engine) {
-            for (let i = 0; i < 3; i++) {
-              engine.beginFrame();
-              scene.render();
-              engine.endFrame();
-            }
-          }
-        }
-      }
+      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+        status: "Warming up GPU pipeline...",
+        progress: 0.94,
+        phase: 3
+      });
+      await this.systemManager.warmUpAll();
 
       this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { status: "READY", progress: 1, phase: 4 });
 

@@ -139,7 +139,10 @@ export class PlayerStateUtils {
 
     trav.state = "LAUNCHING";
     trav.launchTimer = tuning.LAUNCH_DURATION;
-    trav.launchPower = baseZonePower * chargeRatio;
+    const zones = GAMEPLAY_TUNING.PLAYER.ZONES;
+    trav.launchPower = isStage3
+      ? zones.STAGE3_MIN + (zones.STAGE3_MAX - zones.STAGE3_MIN) * chargeRatio
+      : zones.STAGE2_MIN + (zones.STAGE2_MAX - zones.STAGE2_MIN) * chargeRatio;
     trav.flingStage = isStage3 ? 3 : 2;
     trav.wallDir = 0;
 
@@ -381,7 +384,7 @@ export class PlayerStateUtils {
             trav.wallNormalY = 0;
             trav.stickyEntityId = bugId;
             trav.stickyWallX =
-              bugTrans.x + bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
+              bugTrans.x - bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
 
             const clampedOffsetY = Math.max(-halfH, Math.min(halfH, nextY - bugTrans.y));
             trav.stickyWallYOffset = clampedOffsetY;

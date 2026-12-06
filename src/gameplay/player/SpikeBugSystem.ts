@@ -14,12 +14,13 @@ import {
 import { MaterializeImplosionStrategy } from "../juice/ParticleStrategies";
 import { POST_PROCESSING_PRESETS, ARENA_CONFIG } from "../../core/engine/ArenaConfig";
 import { GameEvent } from "../../core/events/GameEvents";
-import { FaunaVisualFactory } from "../../visual/mesh/FaunaVisualFactory";
+import { FaunaVisualFactory, SpikeBugVisual } from "../../visual/mesh/FaunaVisualFactory";
 import * as BABYLON from "@babylonjs/core";
 
 interface PooledSpikeBug {
   entityId: number;
   rootNode: BABYLON.TransformNode;
+  visual: SpikeBugVisual;
   active: boolean;
 }
 
@@ -50,7 +51,8 @@ export class SpikeBugSystem implements ISystem {
 
     for (let i = 0; i < this.POOL_SIZE; i++) {
       const bugId = this.context.world.create();
-      const bugRoot = FaunaVisualFactory.buildSpikeBug(bugId, scene, "LEFT");
+      const visual = FaunaVisualFactory.buildSpikeBug(bugId, scene);
+      const bugRoot = visual.root;
       bugRoot.setEnabled(false);
       bugRoot.position.set(0, -999, 0);
 
@@ -59,6 +61,7 @@ export class SpikeBugSystem implements ISystem {
       this.bugPool.push({
         entityId: bugId,
         rootNode: bugRoot,
+        visual,
         active: false
       });
     }
@@ -141,21 +144,13 @@ export class SpikeBugSystem implements ISystem {
           const legFrequency = 12.0;
           bug.gaitPhase = (bug.gaitPhase + legFrequency * dt) % (Math.PI * 2.0);
 
-          pBug.rootNode.getChildren().forEach((child) => {
-            if (child.name.startsWith("leg_joint")) {
-              const legIdx = parseInt(child.name.substring(child.name.lastIndexOf("_") + 1)) || 0;
-              const swing = Math.sin(bug.gaitPhase + legIdx * 1.5) * 0.25;
-              (child as BABYLON.TransformNode).rotation.z = swing;
-            }
-
-            if (child.name === "spikes") {
-              if (bug.spikesDisarmed) {
-                child.setEnabled(false);
-              } else {
-                child.setEnabled(true);
-              }
-            }
-          });
+          const legs = pBug.visual.legJoints;
+          for (let l = 0; l < legs.length; l++) {
+            legs[l].rotation.z = Math.sin(bug.gaitPhase + l * 1.5) * 0.25;
+          }
+          if (pBug.visual.spikes.isEnabled() === bug.spikesDisarmed) {
+            pBug.visual.spikes.setEnabled(!bug.spikesDisarmed);
+          }
         }
       }
 
@@ -187,11 +182,7 @@ export class SpikeBugSystem implements ISystem {
           this.spawnLeft = !this.spawnLeft;
         }
 
-        this.context.visualRegistration.unregisterTransformNode(pBug.entityId);
-        pBug.rootNode.dispose();
-
-        pBug.rootNode = FaunaVisualFactory.buildSpikeBug(pBug.entityId, scene, spikedSide);
-        this.context.visualRegistration.registerTransformNode(pBug.entityId, pBug.rootNode);
+        pBug.visual.setSide(spikedSide);
 
         pBug.rootNode.position.set(startX, startY, 0);
         pBug.rootNode.setEnabled(true);

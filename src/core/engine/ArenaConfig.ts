@@ -122,6 +122,22 @@ export const GAMEPLAY_TUNING = {
       LOW_TENSION_MIN_VEL_Y: -3.0,
       SAFE_LAUNCH_DURATION: 0.4
     },
+    /**
+     * Launch-power zones. A sling's launchPower lands in exactly one zone:
+     *   [0, DEFLECT)       -> plain swing
+     *   [DEFLECT, LETHAL)  -> pinballs health bugs, deflects web shots
+     *   [LETHAL, 1]        -> pierces the Weaver, pops bugs, destroys shots
+     * Stage 2 maps chargeRatio 0..1 onto STAGE2_MIN..STAGE2_MAX,
+     * Stage 3 onto STAGE3_MIN..STAGE3_MAX.
+     */
+    ZONES: {
+      DEFLECT: 0.555,
+      LETHAL: 0.8,
+      STAGE2_MIN: 0.45,
+      STAGE2_MAX: 0.75,
+      STAGE3_MIN: 0.6,
+      STAGE3_MAX: 1.0
+    },
     COSMETIC: {
       OVERLOAD_SCALE_VEL_Y: 36.0,
       OVERLOAD_SCALE_VEL_X: -18.0,

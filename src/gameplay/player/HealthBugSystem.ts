@@ -14,7 +14,7 @@ import {
   WallBugComponent,
   SpikeBugComponent
 } from "../../core/ecs/Components";
-import { POST_PROCESSING_PRESETS, ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { POST_PROCESSING_PRESETS, ARENA_CONFIG, GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
 import { GameEvent } from "../../core/events/GameEvents";
 import { SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { WEB_SPLAT_STRATEGY } from "../juice/ParticleStrategies";
@@ -38,7 +38,36 @@ export class HealthBugSystem implements ISystem {
   private lastSpawnedX = -999.0;
 
   private _tracker = new SubscriptionTracker();
-  private activeHealParticles: { mesh: BABYLON.Mesh; life: number }[] = [];
+  private activeHealParticles: { mesh: BABYLON.Mesh; life: number; speed: number }[] = [];
+  private idleHealParticles: BABYLON.Mesh[] = [];
+  private healParticleMat: BABYLON.StandardMaterial | null = null;
+
+  /** Heal orbs are pooled and share one material, so a pop allocates nothing. */
+  private acquireHealParticle(scene: BABYLON.Scene): BABYLON.Mesh {
+    const pooled = this.idleHealParticles.pop();
+    if (pooled) {
+      pooled.setEnabled(true);
+      return pooled;
+    }
+    if (!this.healParticleMat) {
+      this.healParticleMat = new BABYLON.StandardMaterial("heal_particle_mat", scene);
+      this.healParticleMat.emissiveColor = new BABYLON.Color3(0.25, 1.6, 0.35);
+      this.healParticleMat.disableLighting = true;
+    }
+    const mesh = BABYLON.MeshBuilder.CreateSphere(
+      `heal_particle_${this.activeHealParticles.length + this.idleHealParticles.length}`,
+      { diameter: 0.22, segments: 6 },
+      scene
+    );
+    mesh.material = this.healParticleMat;
+    mesh.isPickable = false;
+    return mesh;
+  }
+
+  private releaseHealParticle(mesh: BABYLON.Mesh): void {
+    mesh.setEnabled(false);
+    this.idleHealParticles.push(mesh);
+  }
 
   constructor(private context: SystemContext) {}
 
@@ -207,12 +236,7 @@ export class HealthBugSystem implements ISystem {
       const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y);
       bug.rotorAngle = (bug.rotorAngle + Math.max(2.0, speed * 2.0) * dt) % (Math.PI * 2.0);
 
-      const rotorsNode = pBug.rootNode
-        .getChildren()
-        .find((c) => c.name.startsWith("health_bug_rotors"));
-      if (rotorsNode instanceof BABYLON.TransformNode) {
-        rotorsNode.rotation.y = bug.rotorAngle;
-      }
+      pBug.visual.rotors.rotation.y = bug.rotorAngle;
 
       if (bug.y < cameraY - 32.0 || bug.y > cameraY + 36.0) {
         this.pool.release(pBug.entityId);
@@ -642,12 +666,12 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
       });
     }
 
-    if (isLaunching && launchPower >= 0.8) {
+    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.LETHAL) {
       this.popBug(bugId, hitSpikes);
       return;
     }
 
-    if (isLaunching && launchPower >= 0.555) {
+    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.DEFLECT) {
       bug.state = "PINBALL";
       const shoveX = (bug.x > pTrans.x ? 1 : -1) * 25.0;
       const shoveY = 12.0;
@@ -680,8 +704,9 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
       pTrav.wallNormalX = -bugWallDir;
       pTrav.stickyEntityId = bugId;
 
-      const halfW = 2.0;
-      pTrav.stickyWallX = bug.x + bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
+      const sticky = this.context.stores.get<StickySurfaceComponent>("stickySurface").get(bugId);
+      const halfW = sticky ? sticky.width / 2 : 2.0;
+      pTrav.stickyWallX = bug.x - bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
       pTrav.stickyWallYOffset = pTrans.y - bug.y;
 
       pTrans.x = pTrav.stickyWallX;
@@ -712,25 +737,17 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
     if (scene) {
       const pCount = 8;
       for (let i = 0; i < pCount; i++) {
-        const pMesh = BABYLON.MeshBuilder.CreateSphere(
-          `heal_particle_${performance.now()}_${i}`,
-          { diameter: 0.16, segments: 4 },
-          scene
-        );
+        const pMesh = this.acquireHealParticle(scene);
         pMesh.position.set(
           bugTrans.x + (Math.random() - 0.5) * 0.5,
           bugTrans.y + (Math.random() - 0.5) * 0.5,
           0
         );
 
-        const pMat = new BABYLON.StandardMaterial(`heal_particle_mat_${i}`, scene);
-        pMat.emissiveColor = new BABYLON.Color3(0.1, 0.95, 0.15);
-        pMat.disableLighting = true;
-        pMesh.material = pMat;
-
         this.activeHealParticles.push({
           mesh: pMesh,
-          life: 1.0
+          life: 1.0,
+          speed: 4.0 + i * 1.5
         });
       }
     }
@@ -758,8 +775,13 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
   }
 
   private updateSeekingParticles(dt: number): void {
+    // The HP readout lives in screen space, so home in on a camera-relative point.
+    const scene = this.context.visualQuery.getScene();
+    const cameraY = scene?.activeCamera
+      ? scene.activeCamera.position.y
+      : POST_PROCESSING_PRESETS.CAMERA.DEFAULT_POS.y;
     const targetX = -12.5;
-    const targetY = 25.5;
+    const targetY = cameraY + 11.5;
 
     for (let i = this.activeHealParticles.length - 1; i >= 0; i--) {
       const p = this.activeHealParticles[i];
@@ -781,13 +803,16 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
             });
           }
         }
-        p.mesh.dispose();
-        if (p.mesh.material) p.mesh.material.dispose();
+        this.releaseHealParticle(p.mesh);
         this.activeHealParticles.splice(i, 1);
       } else {
-        const speed = 24.0;
-        p.mesh.position.x += (dx / dist) * speed * dt;
-        p.mesh.position.y += (dy / dist) * speed * dt;
+        // Accelerate toward the HUD so orbs burst out, then streak home.
+        p.speed = Math.min(42.0, p.speed + 70.0 * dt);
+        const step = Math.min(dist, p.speed * dt);
+        p.mesh.position.x += (dx / dist) * step;
+        p.mesh.position.y += (dy / dist) * step;
+        const s = 0.7 + 0.6 * Math.min(1, p.speed / 42.0);
+        p.mesh.scaling.set(s, s, s);
       }
     }
   }
@@ -844,10 +869,7 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
     if (this.pool) this.pool.reset();
     this.spawnTimer = 0.0;
 
-    this.activeHealParticles.forEach((p) => {
-      p.mesh.dispose();
-      if (p.mesh.material) p.mesh.material.dispose();
-    });
+    this.activeHealParticles.forEach((p) => this.releaseHealParticle(p.mesh));
     this.activeHealParticles = [];
   }
 
@@ -855,5 +877,9 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
     this._tracker.clear();
     this.clearAll();
     if (this.pool) this.pool.dispose();
+    this.idleHealParticles.forEach((m) => m.dispose());
+    this.idleHealParticles = [];
+    this.healParticleMat?.dispose();
+    this.healParticleMat = null;
   }
 }

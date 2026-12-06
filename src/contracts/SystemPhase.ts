@@ -1,4 +1,6 @@
 export enum SystemPhase {
+  /** Snapshots last tick's transforms before anything moves them (interpolation source). */
+  PreStep = -1,
   Input = 0,
   Intents = 1,
   Kinematics = 2,

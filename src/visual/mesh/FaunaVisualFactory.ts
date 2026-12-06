@@ -2,85 +2,122 @@ import * as BABYLON from "@babylonjs/core";
 import { VISUAL_JUICE_CONFIG } from "../../core/engine/ArenaConfig";
 
 export class FaunaVisualFactory {
-  public static buildHealthBug(
-    id: number,
+  /**
+   * Materials shared by every bug of a kind, one set per scene. Bugs never
+   * mutate their materials (fades use mesh.visibility), so pooled bugs can
+   * share them and spawning compiles nothing new.
+   */
+  private static sharedMaterials = new WeakMap<BABYLON.Scene, Map<string, BABYLON.Material>>();
+
+  private static shared<T extends BABYLON.Material>(
     scene: BABYLON.Scene,
-    variant: "NORMAL" | "SPIKED_TOP" | "SPIKED_RIGHT" | "SPIKED_BOTTOM" | "SPIKED_LEFT"
-  ): BABYLON.TransformNode {
+    key: string,
+    create: () => T
+  ): T {
+    let byKey = this.sharedMaterials.get(scene);
+    if (!byKey) {
+      byKey = new Map();
+      this.sharedMaterials.set(scene, byKey);
+      scene.onDisposeObservable.addOnce(() => this.sharedMaterials.delete(scene));
+    }
+    let mat = byKey.get(key) as T | undefined;
+    if (!mat) {
+      mat = create();
+      byKey.set(key, mat);
+    }
+    return mat;
+  }
+
+  /**
+   * Builds one health bug that can wear every variant. Spikes are laid out
+   * for SPIKED_TOP; other variants rotate the spike ring and the core.
+   */
+  public static buildHealthBug(id: number, scene: BABYLON.Scene): HealthBugVisual {
     const root = new BABYLON.TransformNode(`health_bug_root_${id}`, scene);
+
+    const glassMat = this.shared(scene, "hb_glass", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_glass_mat", scene);
+      m.metallic = 0.0;
+      m.roughness = 0.04;
+      m.alpha = 0.28;
+      m.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+      m.albedoColor = new BABYLON.Color3(0.85, 0.95, 1.0);
+      m.clearCoat.isEnabled = true;
+      m.clearCoat.intensity = 1.0;
+      m.clearCoat.roughness = 0.02;
+      // Fresnel-driven opacity: edges read as glass, centre stays clear.
+      m.subSurface.isRefractionEnabled = false;
+      m.indexOfRefraction = 1.45;
+      return m;
+    });
+
+    const greenColor = new BABYLON.Color3(0.0, 1.0, 0.05);
+    const spikeColor = VISUAL_JUICE_CONFIG.WALL_BUG_COLORS.SPIKE_RED;
+
+    const coreNormalMat = this.shared(scene, "hb_core_normal", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_core_normal", scene);
+      m.roughness = 0.15;
+      m.metallic = 0.02;
+      m.albedoColor = greenColor.clone();
+      m.emissiveColor = greenColor.scale(1.5);
+      return m;
+    });
+
+    const coreSpikedMat = this.shared(scene, "hb_core_spiked", () => {
+      const res = 128;
+      const tex = new BABYLON.DynamicTexture("health_bug_core_split", res, scene, true);
+      const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+      ctx.fillStyle = `rgb(${Math.floor(spikeColor.r * 255)}, ${Math.floor(spikeColor.g * 255)}, ${Math.floor(spikeColor.b * 255)})`;
+      ctx.fillRect(0, 0, res, res / 2);
+      ctx.fillStyle = "rgb(0, 255, 13)";
+      ctx.fillRect(0, res / 2, res, res / 2);
+      tex.update();
+      const m = new BABYLON.PBRMaterial("health_bug_core_spiked", scene);
+      m.roughness = 0.15;
+      m.metallic = 0.02;
+      m.albedoTexture = tex;
+      m.emissiveTexture = tex;
+      m.emissiveColor = new BABYLON.Color3(1, 1, 1);
+      return m;
+    });
+
+    const metalMat = this.shared(scene, "hb_metal", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_metal_mat", scene);
+      m.metallic = 0.95;
+      m.roughness = 0.18;
+      m.albedoColor = new BABYLON.Color3(0.5, 0.53, 0.58);
+      return m;
+    });
+
+    const spikeMat = this.shared(scene, "hb_spike", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_spike_mat", scene);
+      m.albedoColor = new BABYLON.Color3(0.02, 0.0, 0.0);
+      m.emissiveColor = new BABYLON.Color3(spikeColor.r, spikeColor.g, spikeColor.b);
+      m.metallic = 0.0;
+      m.roughness = 0.6;
+      return m;
+    });
 
     const glass = BABYLON.MeshBuilder.CreateSphere(
       `health_bug_glass_${id}`,
-      { diameter: 4.0, segments: 16 },
+      { diameter: 4.0, segments: 20 },
       scene
     );
-
-    const glassMat = new BABYLON.PBRMaterial(`health_bug_glass_mat_${id}`, scene);
-    glassMat.metallic = 0.1;
-    glassMat.roughness = 0.05;
-    glassMat.alpha = 0.32;
-    glassMat.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
-    glassMat.albedoColor = new BABYLON.Color3(0.9, 0.95, 1.0);
-    glassMat.clearCoat.isEnabled = true;
-    glassMat.clearCoat.intensity = 1.0;
-    glassMat.clearCoat.roughness = 0.02;
     glass.material = glassMat;
     glass.parent = root;
 
     const core = BABYLON.MeshBuilder.CreateSphere(
       `health_bug_core_${id}`,
-      { diameter: 2.5, segments: 12 },
+      { diameter: 2.5, segments: 16 },
       scene
     );
+    core.material = coreNormalMat;
     core.parent = root;
+    core.rotationQuaternion = BABYLON.Quaternion.Identity();
 
-    const coreMat = new BABYLON.PBRMaterial(`health_bug_core_mat_${id}`, scene);
-    coreMat.roughness = 0.15;
-    coreMat.metallic = 0.02;
-
-    const spikeColor = VISUAL_JUICE_CONFIG.WALL_BUG_COLORS.SPIKE_RED;
-    const greenColor = { r: 0.0, g: 1.0, b: 0.05 };
-
-    const redStyle = `rgb(${Math.floor(spikeColor.r * 255)}, ${Math.floor(spikeColor.g * 255)}, ${Math.floor(spikeColor.b * 255)})`;
-    const greenStyle = `rgb(${Math.floor(greenColor.r * 255)}, ${Math.floor(greenColor.g * 255)}, ${Math.floor(greenColor.b * 255)})`;
-
-    if (variant === "NORMAL") {
-      coreMat.albedoColor = new BABYLON.Color3(greenColor.r, greenColor.g, greenColor.b);
-      coreMat.emissiveColor = new BABYLON.Color3(
-        greenColor.r * 1.5,
-        greenColor.g * 1.5,
-        greenColor.b * 1.5
-      );
-    } else {
-      const res = 128;
-      const dynTex = new BABYLON.DynamicTexture(`health_bug_core_tex_${id}`, res, scene, true);
-      const ctx = dynTex.getContext() as unknown as CanvasRenderingContext2D;
-
-      ctx.fillStyle = redStyle;
-      ctx.fillRect(0, 0, res, res / 2);
-      ctx.fillStyle = greenStyle;
-      ctx.fillRect(0, res / 2, res, res / 2);
-      dynTex.update();
-
-      coreMat.albedoTexture = dynTex;
-      coreMat.emissiveTexture = dynTex;
-      coreMat.emissiveColor = new BABYLON.Color3(1.0, 1.0, 1.0);
-
-      if (variant === "SPIKED_TOP") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, Math.PI);
-      } else if (variant === "SPIKED_BOTTOM") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, 0);
-      } else if (variant === "SPIKED_LEFT") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, -Math.PI / 2);
-      } else if (variant === "SPIKED_RIGHT") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, Math.PI / 2);
-      }
-    }
-    core.material = coreMat;
-
-    const rotorRoot = new BABYLON.TransformNode(`health_bug_rotors_${id}`, scene);
-    rotorRoot.parent = root;
-    rotorRoot.position.set(0, 2.2, 0);
+    const rotors = new BABYLON.TransformNode(`health_bug_rotors_${id}`, scene);
+    rotors.parent = root;
+    rotors.position.set(0, 2.2, 0);
 
     const stem = BABYLON.MeshBuilder.CreateCylinder(
       `rotor_stem_${id}`,
@@ -88,13 +125,8 @@ export class FaunaVisualFactory {
       scene
     );
     stem.position.set(0, -0.25, 0);
-
-    const metalMat = new BABYLON.PBRMaterial(`health_bug_metal_mat_${id}`, scene);
-    metalMat.metallic = 0.95;
-    metalMat.roughness = 0.15;
-    metalMat.albedoColor = new BABYLON.Color3(0.5, 0.53, 0.58);
     stem.material = metalMat;
-    stem.parent = rotorRoot;
+    stem.parent = rotors;
 
     const blade1 = BABYLON.MeshBuilder.CreateBox(
       `blade1_${id}`,
@@ -102,7 +134,7 @@ export class FaunaVisualFactory {
       scene
     );
     blade1.material = metalMat;
-    blade1.parent = rotorRoot;
+    blade1.parent = rotors;
 
     const blade2 = BABYLON.MeshBuilder.CreateBox(
       `blade2_${id}`,
@@ -110,49 +142,45 @@ export class FaunaVisualFactory {
       scene
     );
     blade2.material = metalMat;
-    blade2.parent = rotorRoot;
+    blade2.parent = rotors;
 
-    if (variant !== "NORMAL") {
-      const spikeMat = new BABYLON.PBRMaterial(`health_bug_spike_mat_${id}`, scene);
-      spikeMat.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-      spikeMat.emissiveColor = new BABYLON.Color3(spikeColor.r, spikeColor.g, spikeColor.b);
-      spikeMat.metallic = 0.0;
-      spikeMat.roughness = 1.0;
-
-      const spikeContainer = new BABYLON.TransformNode(`spikes_container_${id}`, scene);
-      spikeContainer.parent = root;
-
-      const spikeCount = 11;
-      for (let s = 0; s < spikeCount; s++) {
-        const theta = -Math.PI / 2 + (s / (spikeCount - 1)) * Math.PI;
-
-        const spike = BABYLON.MeshBuilder.CreateCylinder(
-          `spike_${id}_${s}`,
-          { height: 1.8, diameterTop: 0.0, diameterBottom: 0.75, tessellation: 6 },
-          scene
-        );
-        spike.material = spikeMat;
-        spike.parent = spikeContainer;
-
-        const baseDist = 2.1;
-
-        if (variant === "SPIKED_TOP") {
-          spike.position.set(Math.sin(theta) * baseDist, Math.cos(theta) * baseDist, 0);
-          spike.rotation.z = -theta;
-        } else if (variant === "SPIKED_BOTTOM") {
-          spike.position.set(Math.sin(theta) * baseDist, -Math.cos(theta) * baseDist, 0);
-          spike.rotation.z = Math.PI + theta;
-        } else if (variant === "SPIKED_LEFT") {
-          spike.position.set(-Math.cos(theta) * baseDist, Math.sin(theta) * baseDist, 0);
-          spike.rotation.z = Math.PI / 2 - theta;
-        } else if (variant === "SPIKED_RIGHT") {
-          spike.position.set(Math.cos(theta) * baseDist, Math.sin(theta) * baseDist, 0);
-          spike.rotation.z = -Math.PI / 2 + theta;
-        }
-      }
+    const spikes = new BABYLON.TransformNode(`spikes_container_${id}`, scene);
+    spikes.parent = root;
+    const spikeCount = 11;
+    const baseDist = 2.1;
+    const spikeProto = BABYLON.MeshBuilder.CreateCylinder(
+      `spike_${id}_0`,
+      { height: 1.8, diameterTop: 0.0, diameterBottom: 0.75, tessellation: 6 },
+      scene
+    );
+    spikeProto.material = spikeMat;
+    for (let s = 0; s < spikeCount; s++) {
+      const theta = -Math.PI / 2 + (s / (spikeCount - 1)) * Math.PI;
+      const spike = s === 0 ? spikeProto : spikeProto.clone(`spike_${id}_${s}`);
+      spike.parent = spikes;
+      spike.position.set(Math.sin(theta) * baseDist, Math.cos(theta) * baseDist, 0);
+      spike.rotation.z = -theta;
     }
 
-    return root;
+    const visual: HealthBugVisual = {
+      root,
+      rotors,
+      setVariant: (variant) => {
+        if (variant === "NORMAL") {
+          core.material = coreNormalMat;
+          core.rotationQuaternion!.set(0, 0, 0, 1);
+          spikes.setEnabled(false);
+          return;
+        }
+        core.material = coreSpikedMat;
+        spikes.setEnabled(true);
+        const coreAngle = HEALTH_BUG_CORE_ANGLE[variant];
+        BABYLON.Quaternion.RotationAxisToRef(BABYLON.Axis.Z, coreAngle, core.rotationQuaternion!);
+        spikes.rotation.z = HEALTH_BUG_SPIKE_ANGLE[variant];
+      }
+    };
+    visual.setVariant("NORMAL");
+    return visual;
   }
 
   public static buildWallBug(
@@ -392,131 +420,122 @@ export class FaunaVisualFactory {
     return bugRoot;
   }
 
-  public static buildSpikeBug(
-    id: number,
-    scene: BABYLON.Scene,
-    spikedSide: "LEFT" | "RIGHT"
-  ): BABYLON.TransformNode {
-    const bugRoot = new BABYLON.TransformNode(`spike_bug_root_${id}`, scene);
+  /**
+   * Builds a spike bug with spikes on its RIGHT side. A LEFT bug is the same
+   * model mirrored through `body.scaling.x = -1` (see setSide), so one pooled
+   * bug serves both walls.
+   */
+  public static buildSpikeBug(id: number, scene: BABYLON.Scene): SpikeBugVisual {
+    const root = new BABYLON.TransformNode(`spike_bug_root_${id}`, scene);
+    const body = new BABYLON.TransformNode(`spike_bug_body_${id}`, scene);
+    body.parent = root;
 
-    const carapaceMat = new BABYLON.PBRMaterial(`spikeBugCarapace_${id}`, scene);
-    carapaceMat.metallic = 0.95;
-    carapaceMat.roughness = 0.15;
-    carapaceMat.albedoColor = new BABYLON.Color3(0.05, 0.05, 0.07);
-
-    const eyeMat = new BABYLON.StandardMaterial(`spikeBugEyes_${id}`, scene);
-    eyeMat.emissiveColor = new BABYLON.Color3(0.0, 0.95, 0.25);
-    eyeMat.disableLighting = true;
-
-    const stripeMat = new BABYLON.PBRMaterial(`spikeBugStripeMat_${id}`, scene);
-    stripeMat.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-    stripeMat.emissiveColor = new BABYLON.Color3(0.95, 0.12, 0.12);
-    stripeMat.metallic = 0.0;
-    stripeMat.roughness = 1.0;
+    const carapaceMat = this.shared(scene, "sb_carapace", () => {
+      const m = new BABYLON.PBRMaterial("spikeBugCarapace", scene);
+      m.metallic = 0.9;
+      m.roughness = 0.22;
+      m.albedoColor = new BABYLON.Color3(0.05, 0.05, 0.07);
+      m.clearCoat.isEnabled = true;
+      m.clearCoat.intensity = 0.6;
+      m.clearCoat.roughness = 0.08;
+      return m;
+    });
+    const eyeMat = this.shared(scene, "sb_eye", () => {
+      const m = new BABYLON.StandardMaterial("spikeBugEyes", scene);
+      m.emissiveColor = new BABYLON.Color3(0.0, 0.95, 0.25);
+      m.disableLighting = true;
+      return m;
+    });
+    const stripeMat = this.shared(scene, "sb_stripe", () => {
+      const m = new BABYLON.PBRMaterial("spikeBugStripeMat", scene);
+      m.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
+      m.emissiveColor = new BABYLON.Color3(0.95, 0.12, 0.12);
+      m.metallic = 0.0;
+      m.roughness = 1.0;
+      return m;
+    });
+    const spikeMat = this.shared(scene, "sb_spike", () => {
+      const m = new BABYLON.PBRMaterial("spikeBugSpikeMat", scene);
+      m.albedoColor = new BABYLON.Color3(0.02, 0.0, 0.0);
+      m.emissiveColor = new BABYLON.Color3(0.95, 0.05, 0.05);
+      m.metallic = 0.0;
+      m.roughness = 0.6;
+      return m;
+    });
 
     const bodyHeight = 5.5;
     const bodyRadius = 0.52;
     const capsule = BABYLON.MeshBuilder.CreateCapsule(
       `spike_bug_capsule_${id}`,
-      { height: bodyHeight, radius: bodyRadius, subdivisions: 2 },
+      { height: bodyHeight, radius: bodyRadius, subdivisions: 2, tessellation: 20 },
       scene
     );
     capsule.material = carapaceMat;
-    capsule.parent = bugRoot;
+    capsule.parent = body;
 
     for (let i = 0; i < 4; i++) {
       const ring = BABYLON.MeshBuilder.CreateTorus(
         `ring_${id}_${i}`,
-        { diameter: bodyRadius * 2 + 0.1, thickness: 0.1, tessellation: 10 },
+        { diameter: bodyRadius * 2 + 0.1, thickness: 0.1, tessellation: 16 },
         scene
       );
       ring.position.y = -1.8 + i * 1.2;
       ring.rotation.x = Math.PI / 2;
       ring.material = stripeMat;
-      ring.parent = bugRoot;
+      ring.parent = body;
     }
 
-    const eyeL = BABYLON.MeshBuilder.CreateSphere(`eyeL_${id}`, { diameter: 0.18 }, scene);
-    eyeL.position.set(-0.25, 2.3, -0.38);
-    eyeL.material = eyeMat;
-    eyeL.parent = bugRoot;
+    for (const ex of [-0.25, 0.25]) {
+      const eye = BABYLON.MeshBuilder.CreateSphere(`eye_${id}_${ex}`, { diameter: 0.18 }, scene);
+      eye.position.set(ex, 2.3, -0.38);
+      eye.material = eyeMat;
+      eye.parent = body;
+    }
 
-    const eyeR = BABYLON.MeshBuilder.CreateSphere(`eyeR_${id}`, { diameter: 0.18 }, scene);
-    eyeR.position.set(0.25, 2.3, -0.38);
-    eyeR.material = eyeMat;
-    eyeR.parent = bugRoot;
-
-    const spikeContainer = new BABYLON.TransformNode("spikes", scene);
-    spikeContainer.parent = bugRoot;
-
+    const spikes = new BABYLON.TransformNode(`spikes_${id}`, scene);
+    spikes.parent = body;
     const spikeCount = 8;
     const spikeSpacing = bodyHeight / spikeCount;
-    const spikeMat = new BABYLON.PBRMaterial(`spikeBugSpikeMat_${id}`, scene);
-    spikeMat.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-    spikeMat.emissiveColor = new BABYLON.Color3(0.95, 0.05, 0.05);
-    spikeMat.metallic = 0.0;
-    spikeMat.roughness = 1.0;
-
     for (let s = 0; s < spikeCount; s++) {
-      const spikeY = -2.0 + s * spikeSpacing * 0.85;
       const spike = BABYLON.MeshBuilder.CreateCylinder(
         `spike_${id}_${s}`,
-        {
-          height: 1.2,
-          diameterTop: 0.0,
-          diameterBottom: 0.35,
-          tessellation: 6
-        },
+        { height: 1.2, diameterTop: 0.0, diameterBottom: 0.35, tessellation: 6 },
         scene
       );
       spike.material = spikeMat;
-      spike.parent = spikeContainer;
-
-      if (spikedSide === "RIGHT") {
-        spike.position.set(0.85, spikeY, 0);
-        spike.rotation.z = -Math.PI / 2;
-      } else {
-        spike.position.set(-0.85, spikeY, 0);
-        spike.rotation.z = Math.PI / 2;
-      }
+      spike.parent = spikes;
+      spike.position.set(0.85, -2.0 + s * spikeSpacing * 0.85, 0);
+      spike.rotation.z = -Math.PI / 2;
     }
-
     const headSpike = BABYLON.MeshBuilder.CreateCylinder(
       `head_spike_${id}`,
-      {
-        height: 1.3,
-        diameterTop: 0.0,
-        diameterBottom: 0.48,
-        tessellation: 6
-      },
+      { height: 1.3, diameterTop: 0.0, diameterBottom: 0.48, tessellation: 6 },
       scene
     );
     headSpike.material = spikeMat;
     headSpike.position.set(0, 2.75, 0);
-    headSpike.parent = spikeContainer;
+    headSpike.parent = spikes;
 
-    const legSideSign = spikedSide === "RIGHT" ? -1 : 1;
-
+    const legJoints: BABYLON.TransformNode[] = [];
     for (let leg = 0; leg < 4; leg++) {
-      const legY = -1.6 + leg * 1.1;
-
       const joint = new BABYLON.TransformNode(`leg_joint_${id}_${leg}`, scene);
-      joint.position.set(legSideSign * 0.45, legY, 0);
-      joint.parent = bugRoot;
+      joint.position.set(-0.45, -1.6 + leg * 1.1, 0);
+      joint.parent = body;
+      legJoints.push(joint);
 
       const coxa = BABYLON.MeshBuilder.CreateCylinder(
         `coxa_${id}_${leg}`,
         { height: 0.65, diameterTop: 0.1, diameterBottom: 0.08, tessellation: 6 },
         scene
       );
-      coxa.position.set(legSideSign * 0.3, 0, 0);
-      coxa.rotation.z = (legSideSign * Math.PI) / 2;
+      coxa.position.set(-0.3, 0, 0);
+      coxa.rotation.z = -Math.PI / 2;
       coxa.material = carapaceMat;
       coxa.parent = joint;
 
       const tibiaJoint = new BABYLON.TransformNode(`tibia_joint_${id}_${leg}`, scene);
-      tibiaJoint.position.set(legSideSign * 0.6, 0, 0);
-      tibiaJoint.rotation.z = (legSideSign * Math.PI) / 4;
+      tibiaJoint.position.set(-0.6, 0, 0);
+      tibiaJoint.rotation.z = -Math.PI / 4;
       tibiaJoint.parent = joint;
 
       const tibia = BABYLON.MeshBuilder.CreateCylinder(
@@ -538,7 +557,49 @@ export class FaunaVisualFactory {
       foot.parent = tibiaJoint;
     }
 
-    return bugRoot;
+    return {
+      root,
+      spikes,
+      legJoints,
+      setSide: (side) => {
+        body.scaling.x = side === "RIGHT" ? 1 : -1;
+      }
+    };
   }
+}
 
+export type HealthBugVariant =
+  | "NORMAL"
+  | "SPIKED_TOP"
+  | "SPIKED_RIGHT"
+  | "SPIKED_BOTTOM"
+  | "SPIKED_LEFT";
+
+type SpikedVariant = Exclude<HealthBugVariant, "NORMAL">;
+
+const HEALTH_BUG_CORE_ANGLE: Record<SpikedVariant, number> = {
+  SPIKED_TOP: Math.PI,
+  SPIKED_BOTTOM: 0,
+  SPIKED_LEFT: -Math.PI / 2,
+  SPIKED_RIGHT: Math.PI / 2
+};
+
+const HEALTH_BUG_SPIKE_ANGLE: Record<SpikedVariant, number> = {
+  SPIKED_TOP: 0,
+  SPIKED_BOTTOM: Math.PI,
+  SPIKED_LEFT: Math.PI / 2,
+  SPIKED_RIGHT: -Math.PI / 2
+};
+
+export interface HealthBugVisual {
+  root: BABYLON.TransformNode;
+  rotors: BABYLON.TransformNode;
+  setVariant(variant: HealthBugVariant): void;
+}
+
+export interface SpikeBugVisual {
+  root: BABYLON.TransformNode;
+  spikes: BABYLON.TransformNode;
+  legJoints: BABYLON.TransformNode[];
+  setSide(side: "LEFT" | "RIGHT"): void;
 }

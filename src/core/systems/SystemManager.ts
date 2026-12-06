@@ -3,7 +3,8 @@ import {
   isInitializable,
   isUpdateable,
   isRenderable,
-  isDisposable
+  isDisposable,
+  isWarmable
 } from "../../contracts/ISystem";
 import { IProfiler } from "../diagnostics/IProfiler";
 import { InitPhase } from "../../contracts/SystemPhase";
@@ -18,9 +19,9 @@ export class SystemManager {
     private sortStrategy: ISystemSortStrategy = new DefaultSystemSortStrategy()
   ) {}
 
-  public register(system: ISystem): void {
+  public register(system: ISystem, name: string = system.constructor.name): void {
     this.systems.push(system);
-    this.systemNames.set(system, system.constructor.name);
+    this.systemNames.set(system, name);
     this.systems = this.sortStrategy.sortByPhase(this.systems);
   }
 
@@ -97,6 +98,22 @@ export class SystemManager {
     }
     if (isProfiling) {
       this.profiler.endFrame();
+    }
+  }
+
+  /**
+   * Runs after every system has initialized and the world is populated:
+   * the place for shader pre-compilation and GPU warm-up frames.
+   */
+  public async warmUpAll(): Promise<void> {
+    for (const system of this.systems) {
+      if (isWarmable(system)) {
+        try {
+          await system.warmUp();
+        } catch (err) {
+          console.warn(`System ${this.systemNames.get(system)} warm-up failed:`, err);
+        }
+      }
     }
   }
 

@@ -157,7 +157,7 @@ export class ProjectileSystem implements ISystem {
     const launchPower = pTrav ? pTrav.launchPower || 0 : 0;
 
     // Fling/launch deflection check
-    if (isLaunching && launchPower >= 0.555) {
+    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.DEFLECT) {
       const dx = trans.x - pTrans.x;
       const dy = trans.y - pTrans.y;
       const dist = Math.sqrt(dx * dx + dy * dy) || 1.0;
@@ -179,7 +179,7 @@ export class ProjectileSystem implements ISystem {
         isWall: false
       });
 
-      if (launchPower > 0.8) {
+      if (launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.LETHAL) {
         sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
           amplitude: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_AMP * 1.5,
           duration: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_DUR * 1.2,
@@ -550,8 +550,9 @@ vel.y = (dy / dist) * speed;
         if (bugTrans) {
           trans.x = bugTrans.x + (p.stickyOffsetX || 0);
           trans.y = bugTrans.y + (p.stickyOffsetY || 0);
-          trans.prevX = trans.x;
-          trans.prevY = trans.y;
+          // Ride the bug's own interpolation so the web doesn't jitter against it.
+          trans.prevX = bugTrans.prevX + (p.stickyOffsetX || 0);
+          trans.prevY = bugTrans.prevY + (p.stickyOffsetY || 0);
           mesh.position.set(trans.x, trans.y, trans.z);
           const body = this.pool.getBody(projId);
           if (body) {
