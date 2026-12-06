@@ -2,7 +2,7 @@
 │                    PROJECT SILK                  │
 │               Vite + React + Babylon             │
 └──────────────────────────────────────────────────┘
- [SYSTEM] Generated: 12/5/2026, 8:11:28 PM
+ [SYSTEM] Generated: 12/5/2026, 8:15:13 PM
  [BASELINE]: React 19, TypeScript 6, Babylon.js, Rapier 3D, Tone.js
 
 ─── ABRIDGED DIRECTORY STRUCTURE ───────────────────
@@ -8776,12 +8776,31 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     }
   }
 
+  private _lastSynthStart = 0;
+
+  /**
+   * Monophonic Tone.Synth throws if two notes start at the same instant
+   * (two UI cues in one frame, or a delayed note colliding with a new one).
+   * Nudge each start just past the previous one and never let it escape.
+   */
+  private synthNote(note: string, duration: string, at?: number | string): void {
+    if (!this._synth) return;
+    const requested = typeof at === "number" ? at : Tone.now() + (typeof at === "string" ? parseFloat(at) || 0 : 0);
+    const time = Math.max(requested, this._lastSynthStart + 0.005);
+    this._lastSynthStart = time;
+    try {
+      this._synth.triggerAttackRelease(note, duration, time);
+    } catch {
+      // A dropped UI blip is better than an uncaught error.
+    }
+  }
+
   private playTickSound(): void {
     if (!this._isInitialized || !this._synth) return;
     try {
       this._synth.envelope.attack = 0.001;
       this._synth.envelope.decay = 0.04;
-      this._synth.triggerAttackRelease("A5", "16n");
+      this.synthNote("A5", "16n");
     } catch {
       // Defensive catch-all
     }
@@ -8792,9 +8811,9 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     try {
       this._synth.envelope.attack = 0.01;
       this._synth.envelope.decay = 0.15;
-      this._synth.triggerAttackRelease("A4", "8n");
+      this.synthNote("A4", "8n");
       setTimeout(() => {
-        if (this._synth) this._synth.triggerAttackRelease("E5", "8n");
+        this.synthNote("E5", "8n");
       }, 80);
     } catch {
       // Defensive catch-all
@@ -8806,7 +8825,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     try {
       this._synth.envelope.attack = 0.002;
       this._synth.envelope.decay = 0.25;
-      this._synth.triggerAttackRelease("G6", "4n");
+      this.synthNote("G6", "4n");
     } catch {
       // Defensive catch-all
     }
@@ -8821,7 +8840,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
 
       this._synth.envelope.attack = 0.05;
       this._synth.envelope.decay = 0.3;
-      this._synth.triggerAttackRelease("E5", "4n", "+0.05");
+      this.synthNote("E5", "4n", "+0.05");
     } catch {
       // Defensive catch-all
     }
@@ -8843,7 +8862,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       const now = Tone.now();
       const notes = ["C5", "E5", "G5", "C6", "E6"];
       notes.forEach((note, idx) => {
-        this._synth?.triggerAttackRelease(note, "8n", now + idx * 0.05);
+        this.synthNote(note, "8n", now + idx * 0.05);
       });
     } catch {
       // Defensive catch-all
@@ -8866,7 +8885,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       const now = Tone.now();
       const notes = ["G3", "E3", "C3"];
       notes.forEach((note, idx) => {
-        this._synth?.triggerAttackRelease(note, "4n", now + idx * 0.25);
+        this.synthNote(note, "4n", now + idx * 0.25);
       });
     } catch {
       // Defensive catch-all

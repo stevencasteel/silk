@@ -2,7 +2,7 @@
 │                    PROJECT SILK                  │
 │               Vite + React + Babylon             │
 └──────────────────────────────────────────────────┘
- [SYSTEM] Generated: 6/10/2026, 3:45:16 PM
+ [SYSTEM] Generated: 12/5/2026, 8:15:13 PM
  [BASELINE]: React 19, TypeScript 6, Babylon.js, Rapier 3D, Tone.js
 
 ─── ABRIDGED DIRECTORY STRUCTURE ───────────────────
@@ -42,7 +42,6 @@
 │   │   ├── web_shot.mp3
 │   │   └── web_splat.mp3
 │   ├── favicon.svg
-│   ├── HavokPhysics.wasm
 │   ├── silk_source_code.txt
 │   └── source_code_manifest.json
 ├── raw_assets/
@@ -192,11 +191,10 @@
 │   ├── physics/
 │   │   ├── commands/
 │   │   │   └── PhysicsCommands.ts
-│   │   ├── havok/
-│   │   │   └── HavokPhysicsSystem.ts
 │   │   └── systems/
 │   │       ├── CollisionResolutionSystem.ts
 │   │       ├── EnvironmentClampingSystem.ts
+│   │       ├── KinematicCommitSystem.ts
 │   │       ├── KinematicIntegrationSystem.ts
 │   │       └── SpatialQueryService.ts
 │   ├── ui/
@@ -214,6 +212,7 @@
 │   │   ├── cameras/
 │   │   │   └── CameraSystem.ts
 │   │   ├── lighting/
+│   │   │   ├── EnvironmentStudio.ts
 │   │   │   ├── LightingSystem.ts
 │   │   │   └── SilkMaterialPlugin.ts
 │   │   ├── mesh/
@@ -222,7 +221,10 @@
 │   │   │   ├── PlayerSilkVisualFactory.ts
 │   │   │   └── WeaverVisualFactory.ts
 │   │   ├── scene/
+│   │   │   ├── AtmosphereLayer.ts
 │   │   │   ├── ProceduralTextureGenerator.ts
+│   │   │   ├── ProceduralTextureWorker.ts
+│   │   │   ├── QualityTier.ts
 │   │   │   ├── RenderSystem.ts
 │   │   │   └── VisualRegistry.ts
 │   │   └── systems/
@@ -237,7 +239,6 @@
 │   ├── main.tsx
 │   └── vite-env.d.ts
 ├── eslint.config.js
-├── Icon
 ├── index.html
 ├── package-lock.json
 ├── package.json
@@ -466,8 +467,8 @@ https://www.stevencasteel.com/
 
 1.8  Local Testing
      All verification must be supported by running the local Vite server 
-     development commands (`npm run dev`) and verifying build stability 
-     (`npm run build`).
+     development commands (`npm run dev`) and running the static check suite 
+     (`npm run check`) to verify both type-safety and lint rules.
 
 1.9  Line Diagnostics for Debugging
      When debugging or analyzing an error/crash stack trace where the exact 
@@ -576,10 +577,10 @@ protocol based on scope:
        ENDOFSCRIPT
        node ./patch.js && rm ./patch.js
 
-3.5  Build Verification
-     Validate all TypeScript compilations and bundler configurations after any 
+3.5  Static and Type Verification
+     Validate all TypeScript compilations and linter configurations after any 
      file updates before concluding:
-       npm run build
+       npm run check
 
 
 
@@ -1972,10 +1973,7 @@ export default defineConfig([
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SILK</title>
-    <!-- Preload critical assets to improve loading performance -->
-    <link rel="preload" href="https://assets.babylonjs.com/environments/environmentSpecular.env" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/HavokPhysics.wasm" as="fetch" type="application/wasm" crossorigin="anonymous" />
-    <link rel="preload" href="https://cdn.babylonjs.com/havok/HavokPhysics.wasm" as="fetch" crossorigin="anonymous" />
+    <meta name="theme-color" content="#030106" />
   </head>
   <body>
     <div id="root"></div>
@@ -1999,11 +1997,11 @@ export default defineConfig([
     "build": "eslint . && tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "format": "prettier --write \"src/**/*.{ts,tsx,css}\""
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
+    "check": "tsc -b && eslint ."
   },
   "dependencies": {
     "@babylonjs/core": "^7.47.0",
-    "@babylonjs/havok": "^1.3.12",
     "canvas-confetti": "^1.9.4",
     "framer-motion": "^12.40.0",
     "lucide-react": "^1.16.0",
@@ -2819,6 +2817,7 @@ export async function bootstrapApplication(canvas: HTMLCanvasElement): Promise<E
 ● ./src/app/compositionRoot.ts
 ────────────────────────────────────────────────────
 import { Engine } from "../core/engine/Engine";
+import { ISystem } from "../contracts/ISystem";
 import { EventBroker } from "../core/events/EventBroker";
 import { SystemManager } from "../core/systems/SystemManager";
 import { CommandBus } from "../core/commands/CommandBus";
@@ -2888,7 +2887,7 @@ import { HealthBugSystem } from "../gameplay/player/HealthBugSystem";
 import { SpikeBugSystem } from "../gameplay/player/SpikeBugSystem";
 import { TutorialSystem } from "../gameplay/player/TutorialSystem";
 import { TetherStrainSystem } from "../gameplay/player/TetherStrainSystem";
-import { HavokPhysicsSystem } from "../physics/havok/HavokPhysicsSystem";
+import { KinematicCommitSystem } from "../physics/systems/KinematicCommitSystem";
 import { ParallaxScrollSystem } from "../visual/systems/ParallaxScrollSystem";
 import { EntityInterpolationSystem } from "../visual/systems/EntityInterpolationSystem";
 import { VisualStateDressingSystem } from "../visual/systems/VisualStateDressingSystem";
@@ -3002,7 +3001,7 @@ export class CompositionRoot {
     const hapticSystem = new HapticFeedbackSystem(context);
     const audioSystem = new AudioSystem(context);
 
-    const physicsSystem = new HavokPhysicsSystem(context);
+    const physicsSystem = new KinematicCommitSystem(context);
     const kinematicIntegrationSystem = new KinematicIntegrationSystem(context);
     const environmentClampingSystem = new EnvironmentClampingSystem(context);
     const collisionResolutionSystem = new CollisionResolutionSystem(context);
@@ -3047,44 +3046,53 @@ export class CompositionRoot {
     const persistenceSystem = new ProfilePersistenceSystem(context);
 
 
-    systemManager.register(spawner);
-    systemManager.register(renderSystem);
-    systemManager.register(transformHistory);
-    systemManager.register(physicsSystem);
-    systemManager.register(kinematicIntegrationSystem);
-    systemManager.register(environmentClampingSystem);
-    systemManager.register(collisionResolutionSystem);
-    systemManager.register(inputSystem);
-    systemManager.register(weaverBrain);
-    systemManager.register(weaverActionSystem);
-    systemManager.register(playerKinematics);
-    systemManager.register(tetherReeling);
-    systemManager.register(playerAnimation);
-    systemManager.register(weaverTraversalSystem);
-    systemManager.register(environmentCollision);
-    systemManager.register(strainCollision);
-    systemManager.register(wallBugSystem);
-    systemManager.register(healthBugSystem);
-    systemManager.register(spikeBugSystem);
-    systemManager.register(tutorialSystem);
-    systemManager.register(parallaxScroll);
-    systemManager.register(interpolationSystem);
-    systemManager.register(dressingSystem);
-    systemManager.register(legAnimationSystem);
-    systemManager.register(tetherVisualizer);
-    systemManager.register(cameraSystem);
-    systemManager.register(combatSystem);
-    systemManager.register(healthSystem);
-    systemManager.register(projectileSystem);
-    systemManager.register(juiceSystem);
-    systemManager.register(shatterSystem);
-    systemManager.register(webShatterSystem);
-    systemManager.register(hapticSystem);
-    systemManager.register(audioSystem);
-    systemManager.register(gameDirector);
-    systemManager.register(lightingSystem);
-    systemManager.register(hudSystem);
-    systemManager.register(persistenceSystem);
+    // Registration order is the tie-breaker inside a phase, so it matters:
+    // within RenderSync, EntityInterpolation must run before anything that reads
+    // interpolated node positions (camera, lighting, tether, dressing).
+    // Names are passed explicitly because production builds minify class names.
+    const ordered: [string, ISystem][] = [
+      ["EntitySpawnerSystem", spawner],
+      ["RenderSystem", renderSystem],
+      ["TransformHistorySystem", transformHistory],
+      ["KinematicCommitSystem", physicsSystem],
+      ["KinematicIntegrationSystem", kinematicIntegrationSystem],
+      ["EnvironmentClampingSystem", environmentClampingSystem],
+      ["CollisionResolutionSystem", collisionResolutionSystem],
+      ["PlayerInputSystem", inputSystem],
+      ["WeaverBrainSystem", weaverBrain],
+      ["WeaverActionSystem", weaverActionSystem],
+      ["PlayerKinematicsSystem", playerKinematics],
+      ["TetherReelingSystem", tetherReeling],
+      ["PlayerAnimationSystem", playerAnimation],
+      ["WeaverTraversalSystem", weaverTraversalSystem],
+      ["VerticalBoundarySystem", environmentCollision],
+      ["TetherStrainSystem", strainCollision],
+      ["WallBugSystem", wallBugSystem],
+      ["HealthBugSystem", healthBugSystem],
+      ["SpikeBugSystem", spikeBugSystem],
+      ["TutorialSystem", tutorialSystem],
+      ["ParallaxScrollSystem", parallaxScroll],
+      ["EntityInterpolationSystem", interpolationSystem],
+      ["VisualStateDressingSystem", dressingSystem],
+      ["LegJointAnimationSystem", legAnimationSystem],
+      ["TetherVisualizerSystem", tetherVisualizer],
+      ["CameraSystem", cameraSystem],
+      ["CombatSystem", combatSystem],
+      ["HealthSystem", healthSystem],
+      ["ProjectileSystem", projectileSystem],
+      ["JuiceSystem", juiceSystem],
+      ["WeaverShatterSystem", shatterSystem],
+      ["WebShatterSystem", webShatterSystem],
+      ["HapticFeedbackSystem", hapticSystem],
+      ["AudioSystem", audioSystem],
+      ["GameDirectorSystem", gameDirector],
+      ["LightingSystem", lightingSystem],
+      ["HudSyncSystem", hudSystem],
+      ["ProfilePersistenceSystem", persistenceSystem],
+    ];
+    for (const [name, system] of ordered) {
+      systemManager.register(system, name);
+    }
 
     const clock = new PerformanceClock();
     const scheduler = new RafScheduler();
@@ -3213,6 +3221,11 @@ export interface IRenderable {
   render(alpha: number): void;
 }
 
+export interface IWarmable {
+  /** Called once after all systems are initialized, before the loop starts. */
+  warmUp(): Promise<void> | void;
+}
+
 export interface IDisposable {
   dispose(): void;
 }
@@ -3231,6 +3244,7 @@ export const isInitializable = createTypeGuard<IInitializable>("init");
 export const isUpdateable = createTypeGuard<IUpdateable>("update");
 export const isRenderable = createTypeGuard<IRenderable>("render");
 export const isDisposable = createTypeGuard<IDisposable>("dispose");
+export const isWarmable = createTypeGuard<IWarmable>("warmUp");
 
 
 
@@ -3257,6 +3271,8 @@ export interface IVisualRegistry extends IVisualQuery, IVisualRegistration {}
 ● ./src/contracts/SystemPhase.ts
 ────────────────────────────────────────────────────
 export enum SystemPhase {
+  /** Snapshots last tick's transforms before anything moves them (interpolation source). */
+  PreStep = -1,
   Input = 0,
   Intents = 1,
   Kinematics = 2,
@@ -3959,6 +3975,7 @@ export interface ParticleRequestComponent {
 
 ● ./src/core/engine/ArenaConfig.ts
 ────────────────────────────────────────────────────
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 export const CANONICAL_UNITS = {
   SPATIAL: {
     METERS_PER_UNIT: 1.0
@@ -4082,6 +4099,22 @@ export const GAMEPLAY_TUNING = {
       LOW_TENSION_NUDGE_SPEED: 5.5,
       LOW_TENSION_MIN_VEL_Y: -3.0,
       SAFE_LAUNCH_DURATION: 0.4
+    },
+    /**
+     * Launch-power zones. A sling's launchPower lands in exactly one zone:
+     *   [0, DEFLECT)       -> plain swing
+     *   [DEFLECT, LETHAL)  -> pinballs health bugs, deflects web shots
+     *   [LETHAL, 1]        -> pierces the Weaver, pops bugs, destroys shots
+     * Stage 2 maps chargeRatio 0..1 onto STAGE2_MIN..STAGE2_MAX,
+     * Stage 3 onto STAGE3_MIN..STAGE3_MAX.
+     */
+    ZONES: {
+      DEFLECT: 0.555,
+      LETHAL: 0.8,
+      STAGE2_MIN: 0.45,
+      STAGE2_MAX: 0.75,
+      STAGE3_MIN: 0.6,
+      STAGE3_MAX: 1.0
     },
     COSMETIC: {
       OVERLOAD_SCALE_VEL_Y: 36.0,
@@ -4384,6 +4417,33 @@ export const CAMERA_TUNING = {
   MAX_SCROLL_Y: 0.0
 } as const;
 
+/**
+ * The eight-light rig owned by LightingSystem. Colors are linear RGB.
+ * MAX_LIGHTS is applied to every material so no light is silently dropped.
+ */
+export const LIGHTING_RIG = {
+  MAX_LIGHTS: 8,
+  ENVIRONMENT_INTENSITY: 0.9,
+  KEY: { INTENSITY: 2.8, COLOR: new Color3(1.0, 0.95, 0.9) },
+  RIM: { INTENSITY: 2.6, COLOR: new Color3(0.55, 0.8, 1.0) },
+  AMBIENT: {
+    INTENSITY: 0.5,
+    SKY: new Color3(0.55, 0.6, 0.85),
+    GROUND: new Color3(0.22, 0.05, 0.3)
+  },
+  UPLIGHT: { INTENSITY: 240, COLOR: new Color3(0.42, 0.12, 0.85) },
+  WEAVER: { INTENSITY: 28, RANGE: 16 },
+  WEAVER_KEY: { INTENSITY: 260, RANGE: 34, COLOR: new Color3(1.0, 0.92, 0.95) },
+  PLAYER: {
+    BASE_INTENSITY: 6,
+    TENSION_INTENSITY: 38,
+    RANGE: 11,
+    STAGE1: new Color3(0.13, 0.77, 0.37),
+    STAGE2: new Color3(0.92, 0.7, 0.03),
+    STAGE3: new Color3(0.94, 0.27, 0.27)
+  }
+} as const;
+
 export const POST_PROCESSING_PRESETS = {
   RENDERER: {
     SAMPLES: 4,
@@ -4417,17 +4477,6 @@ import { IScheduler } from "../loop/IScheduler";
 import { GameEvent } from "../events/GameEvents";
 import { RuntimeState } from "./RuntimeState";
 import { PauseHandler } from "./PauseHandler";
-import { ISystem } from "../../contracts/ISystem";
-import * as BABYLON from "@babylonjs/core";
-
-interface SystemManagerPrivateAccess {
-  systems: ISystem[];
-}
-
-interface RenderSystemPrivateAccess {
-  scene: BABYLON.Scene | null;
-  engine: BABYLON.Engine | null;
-}
 
 export class Engine {
   private loop: GameLoop;
@@ -4467,37 +4516,6 @@ export class Engine {
     );
   }
 
-  private verifySystemsReady(): boolean {
-    try {
-      if (!this.systemManager) return false;
-
-      const manager = this.systemManager as unknown as SystemManagerPrivateAccess;
-      if (!manager.systems) return false;
-
-      const renderSystem = manager.systems.find(
-        (s) => s.constructor.name === "RenderSystem"
-      ) as unknown as RenderSystemPrivateAccess | undefined;
-      
-      if (!renderSystem) return false;
-
-      const scene = renderSystem.scene;
-      if (!scene) return false;
-
-      if (!scene.isReady()) {
-        return false;
-      }
-
-      if (!scene.activeCamera) {
-        return false;
-      }
-
-      return true;
-    } catch (err) {
-      console.warn("Pre-flight system check warning:", err);
-      return false;
-    }
-  }
-
   public async start(): Promise<void> {
     try {
       this.isPaused = true;
@@ -4515,42 +4533,12 @@ export class Engine {
       this.pauseHandler.init();
       this.initGestureHandlers();
 
-      let verified = false;
-      for (let attempt = 0; attempt < 10; attempt++) {
-        if (this.verifySystemsReady()) {
-          verified = true;
-          break;
-        }
-        this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-          status: `Verifying systems (Attempt ${attempt + 1}/10)...`,
-          progress: 0.9 + (attempt / 10) * 0.1,
-          phase: 3
-        });
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-
-      if (!verified) {
-        console.warn("[Engine Pre-flight] Systems ready check timed out, proceeding with fallback.");
-      }
-
-      const manager = this.systemManager as unknown as SystemManagerPrivateAccess;
-      if (manager.systems) {
-        const renderSystem = manager.systems.find(
-          (s) => s.constructor.name === "RenderSystem"
-          ) as unknown as RenderSystemPrivateAccess | undefined;
-        
-        if (renderSystem) {
-          const scene = renderSystem.scene;
-          const engine = renderSystem.engine;
-          if (scene && engine) {
-            for (let i = 0; i < 3; i++) {
-              engine.beginFrame();
-              scene.render();
-              engine.endFrame();
-            }
-          }
-        }
-      }
+      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+        status: "Warming up GPU pipeline...",
+        progress: 0.94,
+        phase: 3
+      });
+      await this.systemManager.warmUpAll();
 
       this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { status: "READY", progress: 1, phase: 4 });
 
@@ -4932,6 +4920,8 @@ import { IScheduler } from "./IScheduler";
 
 export class GameLoop {
   private isRunning: boolean = false;
+  /** True between start() and stop(): visibility changes only pause/resume within that window. */
+  private wanted: boolean = false;
   private lastTime: number = 0;
   private accumulator: number = 0;
   private readonly fixedStep: number = 1 / 60;
@@ -4958,7 +4948,12 @@ export class GameLoop {
   }
 
   public start(): void {
-    if (this.isRunning) return;
+    this.wanted = true;
+    this.resume();
+  }
+
+  private resume(): void {
+    if (this.isRunning || !this.wanted) return;
     this.isRunning = true;
     this.lastTime = this.clock.now();
     this.accumulator = 0;
@@ -4966,6 +4961,11 @@ export class GameLoop {
   }
 
   public stop(): void {
+    this.wanted = false;
+    this.pause();
+  }
+
+  private pause(): void {
     this.isRunning = false;
     this.scheduler.stop();
   }
@@ -4992,10 +4992,12 @@ export class GameLoop {
   }
 
   private handleVisibilityChange = (): void => {
+    // Never start the loop here: a tab becoming visible mid-boot used to
+    // start rendering before the camera and scene existed.
     if (document.hidden) {
-      this.stop();
+      this.pause();
     } else {
-      this.start();
+      this.resume();
     }
   };
 
@@ -5178,7 +5180,8 @@ import {
   isInitializable,
   isUpdateable,
   isRenderable,
-  isDisposable
+  isDisposable,
+  isWarmable
 } from "../../contracts/ISystem";
 import { IProfiler } from "../diagnostics/IProfiler";
 import { InitPhase } from "../../contracts/SystemPhase";
@@ -5193,9 +5196,9 @@ export class SystemManager {
     private sortStrategy: ISystemSortStrategy = new DefaultSystemSortStrategy()
   ) {}
 
-  public register(system: ISystem): void {
+  public register(system: ISystem, name: string = system.constructor.name): void {
     this.systems.push(system);
-    this.systemNames.set(system, system.constructor.name);
+    this.systemNames.set(system, name);
     this.systems = this.sortStrategy.sortByPhase(this.systems);
   }
 
@@ -5272,6 +5275,22 @@ export class SystemManager {
     }
     if (isProfiling) {
       this.profiler.endFrame();
+    }
+  }
+
+  /**
+   * Runs after every system has initialized and the world is populated:
+   * the place for shader pre-compilation and GPU warm-up frames.
+   */
+  public async warmUpAll(): Promise<void> {
+    for (const system of this.systems) {
+      if (isWarmable(system)) {
+        try {
+          await system.warmUp();
+        } catch (err) {
+          console.warn(`System ${this.systemNames.get(system)} warm-up failed:`, err);
+        }
+      }
     }
   }
 
@@ -6231,7 +6250,7 @@ export class CombatSystem implements ISystem {
     const tuning = GAMEPLAY_TUNING.COMBAT;
 
     if (pHb && pTrav) {
-      pHb.isActive = pTrav.state === "LAUNCHING" && pTrav.launchPower >= 0.8;
+      pHb.isActive = pTrav.state === "LAUNCHING" && pTrav.launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.LETHAL;
     }
     if (wHb && wAI) {
       wHb.isActive = wAI.state === "STRIKING" && wAI.isThrusting === true;
@@ -7307,7 +7326,7 @@ export class ProjectileSystem implements ISystem {
     const launchPower = pTrav ? pTrav.launchPower || 0 : 0;
 
     // Fling/launch deflection check
-    if (isLaunching && launchPower >= 0.555) {
+    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.DEFLECT) {
       const dx = trans.x - pTrans.x;
       const dy = trans.y - pTrans.y;
       const dist = Math.sqrt(dx * dx + dy * dy) || 1.0;
@@ -7329,7 +7348,7 @@ export class ProjectileSystem implements ISystem {
         isWall: false
       });
 
-      if (launchPower > 0.8) {
+      if (launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.LETHAL) {
         sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
           amplitude: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_AMP * 1.5,
           duration: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_DUR * 1.2,
@@ -7559,19 +7578,7 @@ export class ProjectileSystem implements ISystem {
         vel.x = (dx / dist) * speed;
 vel.y = (dy / dist) * speed;
 
-        const scene = this.context.visualQuery.getScene();
-        if (scene) {
-          const muzzleLight = new BABYLON.PointLight("muzzleFlashLight", new BABYLON.Vector3(trans.x, trans.y, 0), scene);
-          muzzleLight.intensity = 12.0;
-          muzzleLight.range = 16.0;
-          muzzleLight.diffuse = new BABYLON.Color3(0.95, 0.98, 1.0);
-          setTimeout(() => {
-            if (!scene.isDisposed) {
-              muzzleLight.dispose();
-            }
-          }, 35);
-        }
-
+        // The muzzle flash light comes from LightingSystem's pooled fx light.
         const muzzleReqStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
         if (muzzleReqStore) {
           const reqId = this.context.world.create();
@@ -7700,8 +7707,9 @@ vel.y = (dy / dist) * speed;
         if (bugTrans) {
           trans.x = bugTrans.x + (p.stickyOffsetX || 0);
           trans.y = bugTrans.y + (p.stickyOffsetY || 0);
-          trans.prevX = trans.x;
-          trans.prevY = trans.y;
+          // Ride the bug's own interpolation so the web doesn't jitter against it.
+          trans.prevX = bugTrans.prevX + (p.stickyOffsetX || 0);
+          trans.prevY = bugTrans.prevY + (p.stickyOffsetY || 0);
           mesh.position.set(trans.x, trans.y, trans.z);
           const body = this.pool.getBody(projId);
           if (body) {
@@ -8304,7 +8312,6 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
   public async init(): Promise<void> {
     const urls = [
       "sfx/tether_ratchet.mp3",
-      "sfx/web_impact.mp3",
       "sfx/boss_hit_spider_sounds.mp3",
       "sfx/boss_boing.mp3",
       "sfx/web_shot.mp3",
@@ -8559,9 +8566,12 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       this._noise = new Tone.Noise("white").connect(this._filter);
 
       const getPlayer = (url: string, loop = false, fadeIn = 0, fadeOut = 0) => {
+        // Only build players for files that actually loaded: a Player given a
+        // bare URL retries the fetch and throws an unhandled rejection if it's missing.
         const preloaded = this._preloadedBuffers.get(url);
+        if (!preloaded) return null;
         return new Tone.Player({
-          url: preloaded || url,
+          url: preloaded,
           loop,
           autostart: false,
           fadeIn,
@@ -8570,7 +8580,8 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       };
 
       this._ratchetPlayer = getPlayer("sfx/tether_ratchet.mp3", true, 0.05, 0.05);
-      this._webImpactPlayer = getPlayer("sfx/web_impact.mp3");
+      // sfx/web_impact.mp3 was never added to the repo; web hits use web_splat instead.
+      this._webImpactPlayer = getPlayer("sfx/web_splat.mp3");
       this._spiderSoundsPlayer = getPlayer("sfx/boss_hit_spider_sounds.mp3");
       this._boingPlayer = getPlayer("sfx/boss_boing.mp3");
       this._webShotPlayer = getPlayer("sfx/web_shot.mp3");
@@ -8765,12 +8776,31 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     }
   }
 
+  private _lastSynthStart = 0;
+
+  /**
+   * Monophonic Tone.Synth throws if two notes start at the same instant
+   * (two UI cues in one frame, or a delayed note colliding with a new one).
+   * Nudge each start just past the previous one and never let it escape.
+   */
+  private synthNote(note: string, duration: string, at?: number | string): void {
+    if (!this._synth) return;
+    const requested = typeof at === "number" ? at : Tone.now() + (typeof at === "string" ? parseFloat(at) || 0 : 0);
+    const time = Math.max(requested, this._lastSynthStart + 0.005);
+    this._lastSynthStart = time;
+    try {
+      this._synth.triggerAttackRelease(note, duration, time);
+    } catch {
+      // A dropped UI blip is better than an uncaught error.
+    }
+  }
+
   private playTickSound(): void {
     if (!this._isInitialized || !this._synth) return;
     try {
       this._synth.envelope.attack = 0.001;
       this._synth.envelope.decay = 0.04;
-      this._synth.triggerAttackRelease("A5", "16n");
+      this.synthNote("A5", "16n");
     } catch {
       // Defensive catch-all
     }
@@ -8781,9 +8811,9 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     try {
       this._synth.envelope.attack = 0.01;
       this._synth.envelope.decay = 0.15;
-      this._synth.triggerAttackRelease("A4", "8n");
+      this.synthNote("A4", "8n");
       setTimeout(() => {
-        if (this._synth) this._synth.triggerAttackRelease("E5", "8n");
+        this.synthNote("E5", "8n");
       }, 80);
     } catch {
       // Defensive catch-all
@@ -8795,7 +8825,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
     try {
       this._synth.envelope.attack = 0.002;
       this._synth.envelope.decay = 0.25;
-      this._synth.triggerAttackRelease("G6", "4n");
+      this.synthNote("G6", "4n");
     } catch {
       // Defensive catch-all
     }
@@ -8810,7 +8840,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
 
       this._synth.envelope.attack = 0.05;
       this._synth.envelope.decay = 0.3;
-      this._synth.triggerAttackRelease("E5", "4n", "+0.05");
+      this.synthNote("E5", "4n", "+0.05");
     } catch {
       // Defensive catch-all
     }
@@ -8832,7 +8862,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       const now = Tone.now();
       const notes = ["C5", "E5", "G5", "C6", "E6"];
       notes.forEach((note, idx) => {
-        this._synth?.triggerAttackRelease(note, "8n", now + idx * 0.05);
+        this.synthNote(note, "8n", now + idx * 0.05);
       });
     } catch {
       // Defensive catch-all
@@ -8855,7 +8885,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       const now = Tone.now();
       const notes = ["G3", "E3", "C3"];
       notes.forEach((note, idx) => {
-        this._synth?.triggerAttackRelease(note, "4n", now + idx * 0.25);
+        this.synthNote(note, "4n", now + idx * 0.25);
       });
     } catch {
       // Defensive catch-all
@@ -9185,23 +9215,45 @@ import { ParticleRequestComponent } from "../../core/ecs/Components";
 import * as BABYLON from "@babylonjs/core";
 import { IParticleEmitContext } from "./ParticleStrategies";
 
-interface PooledParticle {
-  mesh: BABYLON.Mesh;
-  velocity: BABYLON.Vector3;
-  lifeRemaining: number;
-  maxLife: number;
-  active: boolean;
-}
+/** Sparks are HDR so bloom picks them up; they cool toward this fraction as they die. */
+const SPARK_HDR_BOOST = 2.6;
 
+/**
+ * Spark/debris particles as one thin-instanced mesh: a single draw call and
+ * a single material regardless of how many sparks are alive. Simulation runs
+ * at the fixed tick; render() interpolates and writes the instance buffers.
+ */
 export class JuiceSystem implements ISystem, IParticleEmitContext {
   readonly phase = SystemPhase.RenderSync;
 
-  private particlePool: PooledParticle[] = [];
-  private poolSize = 64;
-  private nextPoolIndex = 0;
-  private parentNode: BABYLON.TransformNode | null = null;
+  private readonly capacity = 160;
+  private mesh: BABYLON.Mesh | null = null;
+  private material: BABYLON.PBRMaterial | null = null;
 
-  private readonly _particleOriginScratch = new BABYLON.Vector3();
+  // Structure-of-arrays particle state.
+  private px = new Float32Array(this.capacity);
+  private py = new Float32Array(this.capacity);
+  private pz = new Float32Array(this.capacity);
+  private ppx = new Float32Array(this.capacity);
+  private ppy = new Float32Array(this.capacity);
+  private ppz = new Float32Array(this.capacity);
+  private vx = new Float32Array(this.capacity);
+  private vy = new Float32Array(this.capacity);
+  private vz = new Float32Array(this.capacity);
+  private life = new Float32Array(this.capacity);
+  private maxLife = new Float32Array(this.capacity);
+  private cr = new Float32Array(this.capacity);
+  private cg = new Float32Array(this.capacity);
+  private cb = new Float32Array(this.capacity);
+  private next = 0;
+
+  private matrices = new Float32Array(this.capacity * 16);
+  private colors = new Float32Array(this.capacity * 4);
+  private readonly _origin = new BABYLON.Vector3();
+  private readonly _m = new BABYLON.Matrix();
+  private readonly _q = new BABYLON.Quaternion();
+  private readonly _s = new BABYLON.Vector3();
+  private readonly _t = new BABYLON.Vector3();
 
   constructor(private context: SystemContext) {}
 
@@ -9209,25 +9261,18 @@ export class JuiceSystem implements ISystem, IParticleEmitContext {
     const scene = this.context.visualQuery.getScene();
     if (!scene) return;
 
-    this.parentNode = new BABYLON.TransformNode("juiceParticleRoot", scene);
-
-    for (let i = 0; i < this.poolSize; i++) {
-      const box = BABYLON.MeshBuilder.CreateBox("juiceParticle_" + i, { size: 0.15 }, scene);
-      const mat = new BABYLON.StandardMaterial("juiceParticleMat_" + i, scene);
-      mat.emissiveColor = new BABYLON.Color3(1, 1, 1);
-      mat.disableLighting = true;
-      box.material = mat;
-      box.parent = this.parentNode;
-      box.setEnabled(false);
-
-      this.particlePool.push({
-        mesh: box,
-        velocity: new BABYLON.Vector3(),
-        lifeRemaining: 0,
-        maxLife: 1.0,
-        active: false
-      });
-    }
+    const mesh = BABYLON.MeshBuilder.CreateBox("juiceParticle", { size: 0.15 }, scene);
+    const mat = new BABYLON.PBRMaterial("juiceParticleMat", scene);
+    mat.unlit = true;
+    mat.albedoColor = BABYLON.Color3.White();
+    mesh.material = mat;
+    mesh.isPickable = false;
+    mesh.alwaysSelectAsActiveMesh = true;
+    mesh.thinInstanceSetBuffer("matrix", this.matrices, 16, false);
+    mesh.thinInstanceSetBuffer("color", this.colors, 4, false);
+    mesh.thinInstanceCount = 0;
+    this.mesh = mesh;
+    this.material = mat;
   }
 
   public emitRawParticle(
@@ -9236,83 +9281,99 @@ export class JuiceSystem implements ISystem, IParticleEmitContext {
     life: number,
     color: BABYLON.Color3
   ): void {
-    const particle = this.particlePool[this.nextPoolIndex];
-    particle.mesh.position.copyFrom(position);
-    particle.velocity.copyFrom(velocity);
-    particle.lifeRemaining = life;
-    particle.maxLife = life;
-    particle.active = true;
-    particle.mesh.setEnabled(true);
-
-    const mat = particle.mesh.material as BABYLON.StandardMaterial;
-    if (mat) {
-      mat.emissiveColor.copyFrom(color);
-    }
-
-    this.nextPoolIndex = (this.nextPoolIndex + 1) % this.poolSize;
+    const i = this.next;
+    this.next = (this.next + 1) % this.capacity;
+    this.px[i] = this.ppx[i] = position.x;
+    this.py[i] = this.ppy[i] = position.y;
+    this.pz[i] = this.ppz[i] = position.z;
+    this.vx[i] = velocity.x;
+    this.vy[i] = velocity.y;
+    this.vz[i] = velocity.z;
+    this.life[i] = life;
+    this.maxLife[i] = life;
+    this.cr[i] = color.r;
+    this.cg[i] = color.g;
+    this.cb[i] = color.b;
   }
 
   public update(dt: number): void {
     const gravity = CANONICAL_UNITS.GRAVITY.JUICE_PARTICLE;
-    const particleDrag = Math.pow(VISUAL_JUICE_CONFIG.PARTICLES.DRAG, dt * 60.0);
+    const drag = Math.pow(VISUAL_JUICE_CONFIG.PARTICLES.DRAG, dt * 60.0);
 
     const reqStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
     for (const [id, req] of reqStore.entries()) {
       if (req.strategy) {
-        this._particleOriginScratch.set(req.x, req.y, req.z);
-        req.strategy.emit(this, this._particleOriginScratch);
+        this._origin.set(req.x, req.y, req.z);
+        req.strategy.emit(this, this._origin);
       }
       this.context.world.destroy(id);
     }
 
-    for (let i = 0; i < this.poolSize; i++) {
-      const p = this.particlePool[i];
-      if (!p.active) continue;
+    for (let i = 0; i < this.capacity; i++) {
+      if (this.life[i] <= 0) continue;
+      this.life[i] -= dt;
+      this.ppx[i] = this.px[i];
+      this.ppy[i] = this.py[i];
+      this.ppz[i] = this.pz[i];
+      this.vy[i] += gravity * dt;
+      this.vx[i] *= drag;
+      this.vy[i] *= drag;
+      this.vz[i] *= drag;
+      this.px[i] += this.vx[i] * dt;
+      this.py[i] += this.vy[i] * dt;
+      this.pz[i] += this.vz[i] * dt;
+    }
+  }
 
-      p.lifeRemaining -= dt;
-      if (p.lifeRemaining <= 0) {
-        p.active = false;
-        p.mesh.setEnabled(false);
-        continue;
-      }
+  public render(alpha: number): void {
+    const mesh = this.mesh;
+    if (!mesh) return;
 
-      p.velocity.y += gravity * dt;
-      p.velocity.x *= particleDrag;
-      p.velocity.y *= particleDrag;
-      p.velocity.z *= particleDrag;
-      p.mesh.position.x += p.velocity.x * dt;
-      p.mesh.position.y += p.velocity.y * dt;
-      p.mesh.position.z += p.velocity.z * dt;
+    let n = 0;
+    for (let i = 0; i < this.capacity; i++) {
+      if (this.life[i] <= 0) continue;
+      const ratio = Math.max(0, this.life[i] / this.maxLife[i]);
+      const x = this.ppx[i] + (this.px[i] - this.ppx[i]) * alpha;
+      const y = this.ppy[i] + (this.py[i] - this.ppy[i]) * alpha;
+      const z = this.ppz[i] + (this.pz[i] - this.ppz[i]) * alpha;
 
-      const ratio = p.lifeRemaining / p.maxLife;
-
-      const speed = p.velocity.length();
+      const speed = Math.hypot(this.vx[i], this.vy[i], this.vz[i]);
       if (speed > 10.0) {
-        if (!p.mesh.rotationQuaternion) {
-          p.mesh.rotationQuaternion = new BABYLON.Quaternion();
-        }
-        const angle = Math.atan2(p.velocity.y, p.velocity.x) - Math.PI / 2;
-        BABYLON.Quaternion.RotationAxisToRef(BABYLON.Axis.Z, angle, p.mesh.rotationQuaternion);
+        // Fast sparks stretch along their velocity like motion streaks.
+        const angle = Math.atan2(this.vy[i], this.vx[i]) - Math.PI / 2;
+        BABYLON.Quaternion.RotationAxisToRef(BABYLON.Axis.Z, angle, this._q);
         const stretch = 1.0 + (speed / 10.0) * 0.5;
-        p.mesh.scaling.set(0.25 * ratio, 2.0 * stretch * ratio, 0.25 * ratio);
+        this._s.set(0.25 * ratio, 2.0 * stretch * ratio, 0.25 * ratio);
       } else {
-        if (p.mesh.rotationQuaternion) {
-          p.mesh.rotationQuaternion.set(0, 0, 0, 1);
-        }
-        p.mesh.scaling.set(ratio, ratio, ratio);
+        this._q.set(0, 0, 0, 1);
+        this._s.set(ratio, ratio, ratio);
       }
+      this._t.set(x, y, z);
+      BABYLON.Matrix.ComposeToRef(this._s, this._q, this._t, this._m);
+      this._m.copyToArray(this.matrices, n * 16);
+
+      // Hot at birth, cooling toward the base colour.
+      const heat = 1 + (SPARK_HDR_BOOST - 1) * ratio * ratio;
+      const c = n * 4;
+      this.colors[c] = this.cr[i] * heat;
+      this.colors[c + 1] = this.cg[i] * heat;
+      this.colors[c + 2] = this.cb[i] * heat;
+      this.colors[c + 3] = 1;
+      n++;
+    }
+
+    mesh.thinInstanceCount = n;
+    if (n > 0) {
+      mesh.thinInstanceBufferUpdated("matrix");
+      mesh.thinInstanceBufferUpdated("color");
     }
   }
 
   public dispose(): void {
-    if (this.parentNode) {
-      this.parentNode.dispose();
-    }
-    this.particlePool.forEach((p) => {
-      p.mesh.dispose();
-      if (p.mesh.material) p.mesh.material.dispose();
-    });
-    this.particlePool = [];
+    this.mesh?.dispose();
+    this.material?.dispose();
+    this.mesh = null;
+    this.material = null;
   }
 }
 
@@ -9910,9 +9971,11 @@ export class TetherVisualizerSystem implements ISystem {
       if (pNode) {
         const height = ARENA_CONFIG.ENTITY.PLAYER_HEIGHT;
         this._localHeadTop.set(0, height / 2, 0);
+        // The interpolation pass just moved the node; refresh its matrix so
+        // the thread attaches to this frame's cocoon, not last frame's.
         BABYLON.Vector3.TransformCoordinatesToRef(
           this._localHeadTop,
-          pNode.getWorldMatrix(),
+          pNode.computeWorldMatrix(true),
           this.scratchPlayer
         );
       } else {
@@ -10828,7 +10891,11 @@ import { triggerMeshFadeIn } from "../../core/utils/EngineUtils";
 import * as BABYLON from "@babylonjs/core";
 import { SystemContext } from "../../core/engine/SystemContext";
 import { EntityId } from "../../core/ecs/Entity";
-import { FaunaVisualFactory } from "../../visual/mesh/FaunaVisualFactory";
+import {
+  FaunaVisualFactory,
+  HealthBugVariant,
+  HealthBugVisual
+} from "../../visual/mesh/FaunaVisualFactory";
 import {
   TransformComponent,
   HealthBugComponent,
@@ -10840,6 +10907,7 @@ import {
 export interface PooledBug {
   entityId: EntityId;
   rootNode: BABYLON.TransformNode;
+  visual: HealthBugVisual;
   active: boolean;
 }
 
@@ -10859,7 +10927,8 @@ export class HealthBugPool {
     for (let i = 0; i < this.POOL_SIZE; i++) {
       const bugId = this.context.world.create();
 
-      const rootNode = FaunaVisualFactory.buildHealthBug(bugId, this.scene, "NORMAL");
+      const visual = FaunaVisualFactory.buildHealthBug(bugId, this.scene);
+      const rootNode = visual.root;
       rootNode.setEnabled(false);
       rootNode.position.set(0, -999, 0);
 
@@ -10868,6 +10937,7 @@ export class HealthBugPool {
       this.bugPool.push({
         entityId: bugId,
         rootNode,
+        visual,
         active: false
       });
     }
@@ -10877,16 +10947,13 @@ export class HealthBugPool {
     startX: number,
     startY: number,
     calculatedPauseY: number,
-    variant: "NORMAL" | "SPIKED_TOP" | "SPIKED_RIGHT" | "SPIKED_BOTTOM" | "SPIKED_LEFT"
+    variant: HealthBugVariant
   ): EntityId {
     const pBug = this.bugPool.find((p) => !p.active);
     if (!pBug) return -1;
 
-    this.context.visualRegistration.unregisterTransformNode(pBug.entityId);
-    pBug.rootNode.dispose();
-
-    pBug.rootNode = FaunaVisualFactory.buildHealthBug(pBug.entityId, this.scene, variant);
-    this.context.visualRegistration.registerTransformNode(pBug.entityId, pBug.rootNode);
+    // Reconfigure the pooled model in place: no meshes or materials are created.
+    pBug.visual.setVariant(variant);
 
     pBug.rootNode.position.set(startX, startY, 1.5);
     pBug.rootNode.setEnabled(true);
@@ -11016,7 +11083,7 @@ import {
   WallBugComponent,
   SpikeBugComponent
 } from "../../core/ecs/Components";
-import { POST_PROCESSING_PRESETS, ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { POST_PROCESSING_PRESETS, ARENA_CONFIG, GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
 import { GameEvent } from "../../core/events/GameEvents";
 import { SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { WEB_SPLAT_STRATEGY } from "../juice/ParticleStrategies";
@@ -11040,7 +11107,36 @@ export class HealthBugSystem implements ISystem {
   private lastSpawnedX = -999.0;
 
   private _tracker = new SubscriptionTracker();
-  private activeHealParticles: { mesh: BABYLON.Mesh; life: number }[] = [];
+  private activeHealParticles: { mesh: BABYLON.Mesh; life: number; speed: number }[] = [];
+  private idleHealParticles: BABYLON.Mesh[] = [];
+  private healParticleMat: BABYLON.StandardMaterial | null = null;
+
+  /** Heal orbs are pooled and share one material, so a pop allocates nothing. */
+  private acquireHealParticle(scene: BABYLON.Scene): BABYLON.Mesh {
+    const pooled = this.idleHealParticles.pop();
+    if (pooled) {
+      pooled.setEnabled(true);
+      return pooled;
+    }
+    if (!this.healParticleMat) {
+      this.healParticleMat = new BABYLON.StandardMaterial("heal_particle_mat", scene);
+      this.healParticleMat.emissiveColor = new BABYLON.Color3(0.25, 1.6, 0.35);
+      this.healParticleMat.disableLighting = true;
+    }
+    const mesh = BABYLON.MeshBuilder.CreateSphere(
+      `heal_particle_${this.activeHealParticles.length + this.idleHealParticles.length}`,
+      { diameter: 0.22, segments: 6 },
+      scene
+    );
+    mesh.material = this.healParticleMat;
+    mesh.isPickable = false;
+    return mesh;
+  }
+
+  private releaseHealParticle(mesh: BABYLON.Mesh): void {
+    mesh.setEnabled(false);
+    this.idleHealParticles.push(mesh);
+  }
 
   constructor(private context: SystemContext) {}
 
@@ -11209,12 +11305,7 @@ export class HealthBugSystem implements ISystem {
       const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y);
       bug.rotorAngle = (bug.rotorAngle + Math.max(2.0, speed * 2.0) * dt) % (Math.PI * 2.0);
 
-      const rotorsNode = pBug.rootNode
-        .getChildren()
-        .find((c) => c.name.startsWith("health_bug_rotors"));
-      if (rotorsNode instanceof BABYLON.TransformNode) {
-        rotorsNode.rotation.y = bug.rotorAngle;
-      }
+      pBug.visual.rotors.rotation.y = bug.rotorAngle;
 
       if (bug.y < cameraY - 32.0 || bug.y > cameraY + 36.0) {
         this.pool.release(pBug.entityId);
@@ -11644,12 +11735,12 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
       });
     }
 
-    if (isLaunching && launchPower >= 0.8) {
+    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.LETHAL) {
       this.popBug(bugId, hitSpikes);
       return;
     }
 
-    if (isLaunching && launchPower >= 0.555) {
+    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.DEFLECT) {
       bug.state = "PINBALL";
       const shoveX = (bug.x > pTrans.x ? 1 : -1) * 25.0;
       const shoveY = 12.0;
@@ -11682,8 +11773,9 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
       pTrav.wallNormalX = -bugWallDir;
       pTrav.stickyEntityId = bugId;
 
-      const halfW = 2.0;
-      pTrav.stickyWallX = bug.x + bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
+      const sticky = this.context.stores.get<StickySurfaceComponent>("stickySurface").get(bugId);
+      const halfW = sticky ? sticky.width / 2 : 2.0;
+      pTrav.stickyWallX = bug.x - bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
       pTrav.stickyWallYOffset = pTrans.y - bug.y;
 
       pTrans.x = pTrav.stickyWallX;
@@ -11714,25 +11806,17 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
     if (scene) {
       const pCount = 8;
       for (let i = 0; i < pCount; i++) {
-        const pMesh = BABYLON.MeshBuilder.CreateSphere(
-          `heal_particle_${performance.now()}_${i}`,
-          { diameter: 0.16, segments: 4 },
-          scene
-        );
+        const pMesh = this.acquireHealParticle(scene);
         pMesh.position.set(
           bugTrans.x + (Math.random() - 0.5) * 0.5,
           bugTrans.y + (Math.random() - 0.5) * 0.5,
           0
         );
 
-        const pMat = new BABYLON.StandardMaterial(`heal_particle_mat_${i}`, scene);
-        pMat.emissiveColor = new BABYLON.Color3(0.1, 0.95, 0.15);
-        pMat.disableLighting = true;
-        pMesh.material = pMat;
-
         this.activeHealParticles.push({
           mesh: pMesh,
-          life: 1.0
+          life: 1.0,
+          speed: 4.0 + i * 1.5
         });
       }
     }
@@ -11760,8 +11844,13 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
   }
 
   private updateSeekingParticles(dt: number): void {
+    // The HP readout lives in screen space, so home in on a camera-relative point.
+    const scene = this.context.visualQuery.getScene();
+    const cameraY = scene?.activeCamera
+      ? scene.activeCamera.position.y
+      : POST_PROCESSING_PRESETS.CAMERA.DEFAULT_POS.y;
     const targetX = -12.5;
-    const targetY = 25.5;
+    const targetY = cameraY + 11.5;
 
     for (let i = this.activeHealParticles.length - 1; i >= 0; i--) {
       const p = this.activeHealParticles[i];
@@ -11783,13 +11872,16 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
             });
           }
         }
-        p.mesh.dispose();
-        if (p.mesh.material) p.mesh.material.dispose();
+        this.releaseHealParticle(p.mesh);
         this.activeHealParticles.splice(i, 1);
       } else {
-        const speed = 24.0;
-        p.mesh.position.x += (dx / dist) * speed * dt;
-        p.mesh.position.y += (dy / dist) * speed * dt;
+        // Accelerate toward the HUD so orbs burst out, then streak home.
+        p.speed = Math.min(42.0, p.speed + 70.0 * dt);
+        const step = Math.min(dist, p.speed * dt);
+        p.mesh.position.x += (dx / dist) * step;
+        p.mesh.position.y += (dy / dist) * step;
+        const s = 0.7 + 0.6 * Math.min(1, p.speed / 42.0);
+        p.mesh.scaling.set(s, s, s);
       }
     }
   }
@@ -11846,10 +11938,7 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
     if (this.pool) this.pool.reset();
     this.spawnTimer = 0.0;
 
-    this.activeHealParticles.forEach((p) => {
-      p.mesh.dispose();
-      if (p.mesh.material) p.mesh.material.dispose();
-    });
+    this.activeHealParticles.forEach((p) => this.releaseHealParticle(p.mesh));
     this.activeHealParticles = [];
   }
 
@@ -11857,6 +11946,10 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
     this._tracker.clear();
     this.clearAll();
     if (this.pool) this.pool.dispose();
+    this.idleHealParticles.forEach((m) => m.dispose());
+    this.idleHealParticles = [];
+    this.healParticleMat?.dispose();
+    this.healParticleMat = null;
   }
 }
 
@@ -12019,7 +12112,15 @@ export class PlayerInputSystem implements ISystem {
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
     window.addEventListener("pointercancel", this.handlePointerCancel);
+    // Keys held while the window loses focus never get a keyup: clear them,
+    // or the cocoon keeps steering after alt-tab.
+    window.addEventListener("blur", this.handleBlur);
   }
+
+  private handleBlur = (): void => {
+    this.keysPressed = {};
+    this.activePointers.clear();
+  };
 
   public update(): void {
     const inputStore = this.context.stores.get<InputIntentComponent>("input");
@@ -12073,6 +12174,7 @@ export class PlayerInputSystem implements ISystem {
     window.removeEventListener("pointermove", this.handlePointerMove);
     window.removeEventListener("pointerup", this.handlePointerUp);
     window.removeEventListener("pointercancel", this.handlePointerCancel);
+    window.removeEventListener("blur", this.handleBlur);
     this.keysPressed = {};
     this.activePointers.clear();
   }
@@ -12362,12 +12464,13 @@ import {
 import { MaterializeImplosionStrategy } from "../juice/ParticleStrategies";
 import { POST_PROCESSING_PRESETS, ARENA_CONFIG } from "../../core/engine/ArenaConfig";
 import { GameEvent } from "../../core/events/GameEvents";
-import { FaunaVisualFactory } from "../../visual/mesh/FaunaVisualFactory";
+import { FaunaVisualFactory, SpikeBugVisual } from "../../visual/mesh/FaunaVisualFactory";
 import * as BABYLON from "@babylonjs/core";
 
 interface PooledSpikeBug {
   entityId: number;
   rootNode: BABYLON.TransformNode;
+  visual: SpikeBugVisual;
   active: boolean;
 }
 
@@ -12398,7 +12501,8 @@ export class SpikeBugSystem implements ISystem {
 
     for (let i = 0; i < this.POOL_SIZE; i++) {
       const bugId = this.context.world.create();
-      const bugRoot = FaunaVisualFactory.buildSpikeBug(bugId, scene, "LEFT");
+      const visual = FaunaVisualFactory.buildSpikeBug(bugId, scene);
+      const bugRoot = visual.root;
       bugRoot.setEnabled(false);
       bugRoot.position.set(0, -999, 0);
 
@@ -12407,6 +12511,7 @@ export class SpikeBugSystem implements ISystem {
       this.bugPool.push({
         entityId: bugId,
         rootNode: bugRoot,
+        visual,
         active: false
       });
     }
@@ -12489,21 +12594,13 @@ export class SpikeBugSystem implements ISystem {
           const legFrequency = 12.0;
           bug.gaitPhase = (bug.gaitPhase + legFrequency * dt) % (Math.PI * 2.0);
 
-          pBug.rootNode.getChildren().forEach((child) => {
-            if (child.name.startsWith("leg_joint")) {
-              const legIdx = parseInt(child.name.substring(child.name.lastIndexOf("_") + 1)) || 0;
-              const swing = Math.sin(bug.gaitPhase + legIdx * 1.5) * 0.25;
-              (child as BABYLON.TransformNode).rotation.z = swing;
-            }
-
-            if (child.name === "spikes") {
-              if (bug.spikesDisarmed) {
-                child.setEnabled(false);
-              } else {
-                child.setEnabled(true);
-              }
-            }
-          });
+          const legs = pBug.visual.legJoints;
+          for (let l = 0; l < legs.length; l++) {
+            legs[l].rotation.z = Math.sin(bug.gaitPhase + l * 1.5) * 0.25;
+          }
+          if (pBug.visual.spikes.isEnabled() === bug.spikesDisarmed) {
+            pBug.visual.spikes.setEnabled(!bug.spikesDisarmed);
+          }
         }
       }
 
@@ -12535,11 +12632,7 @@ export class SpikeBugSystem implements ISystem {
           this.spawnLeft = !this.spawnLeft;
         }
 
-        this.context.visualRegistration.unregisterTransformNode(pBug.entityId);
-        pBug.rootNode.dispose();
-
-        pBug.rootNode = FaunaVisualFactory.buildSpikeBug(pBug.entityId, scene, spikedSide);
-        this.context.visualRegistration.registerTransformNode(pBug.entityId, pBug.rootNode);
+        pBug.visual.setSide(spikedSide);
 
         pBug.rootNode.position.set(startX, startY, 0);
         pBug.rootNode.setEnabled(true);
@@ -13915,7 +14008,10 @@ export class PlayerStateUtils {
 
     trav.state = "LAUNCHING";
     trav.launchTimer = tuning.LAUNCH_DURATION;
-    trav.launchPower = baseZonePower * chargeRatio;
+    const zones = GAMEPLAY_TUNING.PLAYER.ZONES;
+    trav.launchPower = isStage3
+      ? zones.STAGE3_MIN + (zones.STAGE3_MAX - zones.STAGE3_MIN) * chargeRatio
+      : zones.STAGE2_MIN + (zones.STAGE2_MAX - zones.STAGE2_MIN) * chargeRatio;
     trav.flingStage = isStage3 ? 3 : 2;
     trav.wallDir = 0;
 
@@ -14157,7 +14253,7 @@ export class PlayerStateUtils {
             trav.wallNormalY = 0;
             trav.stickyEntityId = bugId;
             trav.stickyWallX =
-              bugTrans.x + bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
+              bugTrans.x - bugWallDir * (halfW + ARENA_CONFIG.ENTITY.PLAYER_RADIUS);
 
             const clampedOffsetY = Math.max(-halfH, Math.min(halfH, nextY - bugTrans.y));
             trav.stickyWallYOffset = clampedOffsetY;
@@ -14520,7 +14616,7 @@ export class PlayerWallStickingState implements IPlayerState {
 
       reqStore.add(sparkReqId, {
         strategy: this._sparksStrategy,
-        x: trav.wallDir * target.x,
+        x: target.x,
         y: target.y,
         z: 0
       });
@@ -17015,236 +17111,6 @@ export interface ApplyImpulseCommand extends ICommand {
 
 
 
-● ./src/physics/havok/HavokPhysicsSystem.ts
-────────────────────────────────────────────────────
-import { ISystem } from "../../contracts/ISystem";
-import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
-import {
-  TransformComponent,
-  KinematicVelocityComponent,
-  KinematicTargetComponent
-} from "../../core/ecs/Components";
-import { SetKinematicVelocityCommand } from "../commands/PhysicsCommands";
-import { ARENA_CONFIG, CANONICAL_UNITS } from "../../core/engine/ArenaConfig";
-import { GameEvent } from "../../core/events/GameEvents";
-import { SystemContext } from "../../core/engine/SystemContext";
-import * as BABYLON from "@babylonjs/core";
-import HavokPhysics from "@babylonjs/havok";
-
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(message)), ms))
-  ]);
-}
-
-export class HavokPhysicsSystem implements ISystem {
-  readonly phase = SystemPhase.PhysicsStep;
-  readonly initPhase = InitPhase.Bootstrap;
-  private havokPlugin: BABYLON.HavokPlugin | null = null;
-  private static havokInstance: unknown = null;
-
-  private barriers: {
-    body: BABYLON.PhysicsBody;
-    shape: BABYLON.PhysicsShape;
-    mesh: BABYLON.Mesh;
-  }[] = [];
-
-  private _scratchPos = new BABYLON.Vector3();
-  private _scratchRot = new BABYLON.Quaternion();
-
-  constructor(private context: SystemContext) {}
-
-  public async init(): Promise<void> {
-    this.registerCommands();
-    const scene = this.context.visualQuery.getScene();
-    if (scene) {
-      this.context.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-        status: "Loading physics engine..."
-      });
-      try {
-        if (!HavokPhysicsSystem.havokInstance) {
-          const HAVOK_TIMEOUT_MS = 3000;
-          let havokInstance;
-          try {
-            havokInstance = await withTimeout(
-              HavokPhysics({ locateFile: () => "HavokPhysics.wasm" }),
-              HAVOK_TIMEOUT_MS,
-              "Local HavokPhysics.wasm timed out"
-            );
-          } catch {
-            this.context.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-              status: "Falling back to backup physics engine..."
-            });
-            try {
-              havokInstance = await withTimeout(
-                HavokPhysics({
-                  locateFile: () => "https://cdn.babylonjs.com/havok/HavokPhysics.wasm"
-                }),
-                HAVOK_TIMEOUT_MS,
-                "CDN HavokPhysics.wasm timed out"
-              );
-            } catch {
-              throw new Error("HavokPhysics failed to load from both local and CDN sources");
-            }
-          }
-          HavokPhysicsSystem.havokInstance = havokInstance;
-        }
-
-        this.havokPlugin = new BABYLON.HavokPlugin(true, HavokPhysicsSystem.havokInstance as never);
-        scene.enablePhysics(
-          new BABYLON.Vector3(0, CANONICAL_UNITS.GRAVITY.PHYSICAL_EARTH, 0),
-          this.havokPlugin
-        );
-
-        const playHalfWidth = ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH;
-        const wallThickness = 1.0;
-        const wallHeight = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT;
-        const wallY = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT * 0.1;
-        const floorWidth = playHalfWidth * 2 + 4;
-
-        this.createStaticBarrier(
-          "physFloor",
-          new BABYLON.Vector3(floorWidth, 1.0, 16.0),
-          new BABYLON.Vector3(0.0, ARENA_CONFIG.VERTICAL.FLOOR_Y - 0.5, 0.0),
-          { friction: 0.5, restitution: 0.25 },
-          scene
-        );
-
-        this.createStaticBarrier(
-          "physLeft",
-          new BABYLON.Vector3(wallThickness, wallHeight, 16.0),
-          new BABYLON.Vector3(-(playHalfWidth + wallThickness / 2), wallY, 0.0),
-          { friction: 0.3, restitution: 0.4 },
-          scene
-        );
-
-        this.createStaticBarrier(
-          "physRight",
-          new BABYLON.Vector3(wallThickness, wallHeight, 16.0),
-          new BABYLON.Vector3(playHalfWidth + wallThickness / 2, wallY, 0.0),
-          { friction: 0.3, restitution: 0.4 },
-          scene
-        );
-
-        this.createStaticBarrier(
-          "physFront",
-          new BABYLON.Vector3(floorWidth, wallHeight, 1.0),
-          new BABYLON.Vector3(0.0, wallY, -3.5),
-          { friction: 0.1, restitution: 0.5 },
-          scene
-        );
-
-        this.createStaticBarrier(
-          "physBack",
-          new BABYLON.Vector3(floorWidth, wallHeight, 1.0),
-          new BABYLON.Vector3(0.0, wallY, 3.5),
-          { friction: 0.1, restitution: 0.5 },
-          scene
-        );
-
-        console.log("[HavokPhysicsSystem] Havok initialized successfully.");
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn("[HavokPhysicsSystem] Failed to load Havok:", msg);
-        this.context.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-          status: `PHYSICS UNAVAILABLE: ${msg}`
-        });
-      }
-    }
-  }
-
-  private createStaticBarrier(
-    name: string,
-    size: BABYLON.Vector3,
-    position: BABYLON.Vector3,
-    physicsMaterial: { friction: number; restitution: number },
-    scene: BABYLON.Scene
-  ): BABYLON.PhysicsBody {
-    const mesh = BABYLON.MeshBuilder.CreateBox(
-      name,
-      { width: size.x, height: size.y, depth: size.z },
-      scene
-    );
-    mesh.position.copyFrom(position);
-    mesh.isVisible = false;
-
-    const shape = new BABYLON.PhysicsShapeBox(
-      BABYLON.Vector3.Zero(),
-      BABYLON.Quaternion.Identity(),
-      size,
-      scene
-    );
-    shape.material = physicsMaterial;
-
-    const body = new BABYLON.PhysicsBody(mesh, BABYLON.PhysicsMotionType.STATIC, false, scene);
-    body.shape = shape;
-    body.setMassProperties({ mass: 0 });
-
-    this.barriers.push({ body, shape, mesh });
-    return body;
-  }
-
-  private registerCommands(): void {
-    this.context.commands.register<SetKinematicVelocityCommand>("SET_KINEMATIC_VELOCITY", (cmd) => {
-      const velocities = this.context.stores.get<KinematicVelocityComponent>("velocity");
-      const vel = velocities.get(cmd.entityId);
-      if (vel) {
-        vel.x = cmd.x;
-        vel.y = cmd.y;
-        vel.z = cmd.z;
-      }
-    });
-  }
-
-  private setMeshTargetTransform(entityId: number, trans: TransformComponent | undefined): void {
-    const mesh = this.context.visualQuery.getTransformNode(entityId) as BABYLON.AbstractMesh | null;
-    if (mesh && mesh.physicsBody && trans) {
-      this._scratchPos.set(trans.x, trans.y, trans.z);
-      this._scratchRot.set(trans.qx, trans.qy, trans.qz, trans.qw);
-      mesh.physicsBody.setTargetTransform(this._scratchPos, this._scratchRot);
-    }
-  }
-
-  public update(): void {
-    this.context.commands.flush();
-    const transforms = this.context.stores.get<TransformComponent>("transform");
-    const targets = this.context.stores.get<KinematicTargetComponent>("target");
-    const pTarget = targets.get(this.context.refs.player);
-    const pTrans = transforms.get(this.context.refs.player);
-    if (pTrans && pTarget && pTarget.active) {
-      pTrans.x = pTarget.x;
-      pTrans.y = pTarget.y;
-      pTrans.z = pTarget.z;
-    }
-    const wTarget = targets.get(this.context.refs.weaver);
-    const wTrans = transforms.get(this.context.refs.weaver);
-    if (wTrans && wTarget && wTarget.active) {
-      wTrans.x = wTarget.x;
-      wTrans.y = wTarget.y;
-      wTrans.z = wTarget.z;
-    }
-
-    this.setMeshTargetTransform(this.context.refs.player, pTrans);
-    this.setMeshTargetTransform(this.context.refs.weaver, wTrans);
-  }
-
-  public dispose(): void {
-    this.barriers.forEach((b) => {
-      b.body.dispose();
-      b.shape.dispose();
-      b.mesh.dispose();
-    });
-    this.barriers = [];
-    if (this.havokPlugin) {
-      this.havokPlugin.dispose();
-      this.havokPlugin = null;
-    }
-  }
-}
-
-
-
 ● ./src/physics/systems/CollisionResolutionSystem.ts
 ────────────────────────────────────────────────────
 import { ISystem } from "../../contracts/ISystem";
@@ -17471,6 +17337,61 @@ export class EnvironmentClampingSystem implements ISystem {
         }
       }
     });
+  }
+}
+
+
+
+● ./src/physics/systems/KinematicCommitSystem.ts
+────────────────────────────────────────────────────
+import { ISystem } from "../../contracts/ISystem";
+import { SystemPhase } from "../../contracts/SystemPhase";
+import {
+  TransformComponent,
+  KinematicVelocityComponent,
+  KinematicTargetComponent
+} from "../../core/ecs/Components";
+import { SetKinematicVelocityCommand } from "../commands/PhysicsCommands";
+import { SystemContext } from "../../core/engine/SystemContext";
+
+/**
+ * Commits each tick's resolved kinematic targets to the player's and the
+ * Weaver's transforms, and applies queued velocity commands.
+ *
+ * This replaces HavokPhysicsSystem. Every Havok body in the game was
+ * ANIMATED (driven by these same transforms) and nothing read a physics
+ * result back, so the engine cost a 2 MB wasm download and a physics step
+ * per tick without affecting play. Collision is the game's own systems.
+ */
+export class KinematicCommitSystem implements ISystem {
+  readonly phase = SystemPhase.PhysicsStep;
+
+  constructor(private context: SystemContext) {}
+
+  public init(): void {
+    this.context.commands.register<SetKinematicVelocityCommand>("SET_KINEMATIC_VELOCITY", (cmd) => {
+      const vel = this.context.stores.get<KinematicVelocityComponent>("velocity").get(cmd.entityId);
+      if (vel) {
+        vel.x = cmd.x;
+        vel.y = cmd.y;
+        vel.z = cmd.z;
+      }
+    });
+  }
+
+  public update(): void {
+    this.context.commands.flush();
+    const transforms = this.context.stores.get<TransformComponent>("transform");
+    const targets = this.context.stores.get<KinematicTargetComponent>("target");
+    for (const id of [this.context.refs.player, this.context.refs.weaver]) {
+      const target = targets.get(id);
+      const trans = transforms.get(id);
+      if (trans && target && target.active) {
+        trans.x = target.x;
+        trans.y = target.y;
+        trans.z = target.z;
+      }
+    }
   }
 }
 
@@ -19564,9 +19485,7 @@ export class HudSyncSystem implements ISystem, IUpdateable {
           tension
         );
         overlayStore.setTraversalHint(stateHints.text, stateHints.color, stateHints.opacity);
-
-        const evt = new CustomEvent("silk-tension-render-tick", { detail: { tension } });
-        window.dispatchEvent(evt);
+        // The HUD gauge is driven by PlayerKinematicsSystem's "silk-tension-render-tick".
       })
     );
 
@@ -19876,239 +19795,358 @@ export function resetAllStores(): void {
 ● ./src/visual/cameras/CameraSystem.ts
 ────────────────────────────────────────────────────
 import { ISystem } from "../../contracts/ISystem";
-import { SubscriptionTracker } from "../../core/utils/EngineUtils";
+import { SubscriptionTracker, solveSpringDamper } from "../../core/utils/EngineUtils";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
 import { GameEvent } from "../../core/events/GameEvents";
 import { POST_PROCESSING_PRESETS, CAMERA_TUNING } from "../../core/engine/ArenaConfig";
 import { SystemContext } from "../../core/engine/SystemContext";
-import {
-  TransformComponent,
-  TraversalStateComponent,
-  WeaverAIComponent
-} from "../../core/ecs/Components";
-
+import { TransformComponent, WeaverAIComponent } from "../../core/ecs/Components";
+import { getQualityTier } from "../scene/QualityTier";
 import * as BABYLON from "@babylonjs/core";
 
+/**
+ * Camera direction for the shaft.
+ *
+ * - Scroll is simulated at the fixed tick and interpolated at display rate,
+ *   so it is smooth on 120/144 Hz screens.
+ * - Shake uses a trauma model (offset ~ trauma^2) sampled from continuous
+ *   noise in render(), so it never steps at the simulation rate.
+ * - Tension pulls the lens in; a fling kicks it out on a spring and rolls
+ *   the frame a touch toward the launch direction.
+ */
 export class CameraSystem implements ISystem {
   readonly phase = SystemPhase.RenderSync;
   readonly initPhase = InitPhase.World;
-  private cameraNode: BABYLON.FreeCamera | null = null;
-  private shakeIntensity = 0.0;
-  private shakeDuration = 0.0;
-  private shakeTimer = 0.0;
+
+  private camera: BABYLON.FreeCamera | null = null;
+  private _tracker = new SubscriptionTracker();
+  private readonly target = new BABYLON.Vector3();
+  private baseFov = 0.8;
+
+  // Scroll, simulated at the fixed tick.
+  private scrollY = 0;
+  private prevScrollY = 0;
+
+  // Trauma shake.
+  private trauma = 0;
   private shakeDirX = 0;
   private shakeDirY = 0;
-  private noiseTime = 0.0;
-  private _tracker = new SubscriptionTracker();
-  private cameraTarget = new BABYLON.Vector3();
+  private strain = 0;
+  private shakeScale = 1;
 
-  private cameraScrollY = 0.0;
-  private continuousStrainRatio = 0.0;
+  // Lens springs (fixed tick).
+  private fov = 0;
+  private fovVel = 0;
+  private prevFov = 0;
+  private fovTarget = 0;
+  private roll = 0;
+  private rollVel = 0;
+  private prevRoll = 0;
+  private tension = 0;
 
-  private _shakeOffsetX = 0.0;
-  private _shakeOffsetY = 0.0;
-  private _shakeOffsetZ = 0.0;
+  private time = 0;
 
   constructor(private context: SystemContext) {}
 
-  private tryAcquireCamera(): boolean {
-    if (this.cameraNode) return true;
+  private acquire(): BABYLON.FreeCamera | null {
+    if (this.camera) return this.camera;
     const scene = this.context.visualQuery.getScene();
-    if (scene && scene.activeCamera) {
-      this.cameraNode = scene.activeCamera as BABYLON.FreeCamera;
-      const preset = POST_PROCESSING_PRESETS.CAMERA;
-      this.cameraNode.position.set(
-        preset.DEFAULT_POS.x,
-        preset.DEFAULT_POS.y,
-        preset.DEFAULT_POS.z
-      );
-      this.cameraNode.setTarget(
-        new BABYLON.Vector3(
-          preset.DEFAULT_TARGET.x,
-          preset.DEFAULT_TARGET.y,
-          preset.DEFAULT_TARGET.z
-        )
-      );
-      return true;
+    if (scene?.activeCamera) {
+      this.camera = scene.activeCamera as BABYLON.FreeCamera;
+      this.baseFov = this.camera.fov;
+      this.fov = this.prevFov = this.fovTarget = this.baseFov;
     }
-    return false;
+    return this.camera;
   }
 
   public init(): void {
-    // Attempt dynamic acquisition early
-    this.tryAcquireCamera();
+    this.acquire();
+    this.shakeScale = getQualityTier().reducedMotion ? 0.3 : 1;
 
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.CAMERA_SHAKE_TRIGGERED, (payload) => {
-        this.shakeIntensity = Math.max(this.shakeIntensity, payload.amplitude);
-        this.shakeTimer = Math.max(this.shakeTimer, payload.duration);
-        this.shakeDuration = this.shakeTimer;
-        this.shakeDirX = payload.dirX ?? 0;
-        this.shakeDirY = payload.dirY ?? 0;
+      this.context.broker.subscribe(GameEvent.CAMERA_SHAKE_TRIGGERED, (p) => {
+        // Amplitude ~ trauma^2, so add the square root to stay faithful to the old tuning.
+        this.trauma = Math.min(1.25, this.trauma + Math.sqrt(Math.max(0, p.amplitude)) * 0.9);
+        this.shakeDirX = p.dirX ?? 0;
+        this.shakeDirY = p.dirY ?? 0;
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.GAME_RESET, () => {
-        this.cameraScrollY = 0.0;
+      this.context.broker.subscribe(GameEvent.TETHER_TENSION_CHANGE, ({ tension }) => {
+        this.tension = tension;
+        this.strain = tension >= 0.8 ? (tension - 0.8) / 0.2 : 0;
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.TETHER_TENSION_CHANGE, (payload) => {
-        const limit = 0.8;
-        if (payload.tension >= limit) {
-          this.continuousStrainRatio = (payload.tension - limit) / (1.0 - limit);
-        } else {
-          this.continuousStrainRatio = 0.0;
+      this.context.broker.subscribe(GameEvent.PLAYER_STATE_CHANGE, (p) => {
+        if (p.state === "LAUNCHING") {
+          const power = p.launchPower ?? 0.5;
+          // Kick the lens wide and roll slightly with the fling.
+          this.fovVel += 0.55 * power;
+          const tVel = this.context.stores.get<TransformComponent>("transform");
+          const pt = tVel.get(this.context.refs.player);
+          if (pt) this.rollVel += Math.sign(pt.x - pt.prevX || 1) * -0.25 * power;
         }
       })
     );
-  }
-
-  private noise(t: number): number {
-    return Math.sin(t * 17.1) * 0.43 + Math.sin(t * 31.7) * 0.27 + Math.sin(t * 7.3) * 0.3;
+    this._tracker.add(
+      this.context.broker.subscribe(GameEvent.GAME_RESET, () => {
+        this.scrollY = this.prevScrollY = 0;
+        this.trauma = 0;
+        this.fov = this.prevFov = this.baseFov;
+        this.fovVel = 0;
+        this.roll = this.prevRoll = 0;
+        this.rollVel = 0;
+      })
+    );
   }
 
   public update(dt: number): void {
-    if (!this.tryAcquireCamera()) return;
+    if (!this.acquire()) return;
+    this.prevScrollY = this.scrollY;
+    this.prevFov = this.fov;
+    this.prevRoll = this.roll;
 
-    this.noiseTime += dt * 45.0;
-
-    let strainOffsetX = 0.0;
-    let strainOffsetY = 0.0;
-    if (this.continuousStrainRatio > 0.0) {
-      const frequencyMultiplier = 2.5;
-      const scale = this.continuousStrainRatio * 0.22;
-      strainOffsetX = this.noise(this.noiseTime * frequencyMultiplier) * scale;
-      strainOffsetY = this.noise((this.noiseTime + 100.0) * frequencyMultiplier) * scale;
-    }
-
-    if (this.shakeTimer > 0) {
-      this.shakeTimer -= dt;
-
-      const decay = this.shakeDuration > 0 ? Math.pow(this.shakeTimer / this.shakeDuration, 2) : 0;
-      const currentIntensity = this.shakeIntensity * decay;
-
-      const noiseValX = this.noise(this.noiseTime) * currentIntensity;
-      const noiseValY = this.noise(this.noiseTime + 100.0) * currentIntensity;
-      const noiseValZ = this.noise(this.noiseTime + 200.0) * currentIntensity * 0.6;
-
-      const len = Math.sqrt(this.shakeDirX * this.shakeDirX + this.shakeDirY * this.shakeDirY);
-      if (len > 0) {
-        const dx = this.shakeDirX / len;
-        const dy = this.shakeDirY / len;
-
-        const parallel = (noiseValX * dx + noiseValY * dy) * 0.85;
-        const perpendicular = (-noiseValX * dy + noiseValY * dx) * 0.15;
-
-        this._shakeOffsetX = parallel * dx - perpendicular * dy + strainOffsetX;
-        this._shakeOffsetY = parallel * dy + perpendicular * dx + strainOffsetY;
-        this._shakeOffsetZ = noiseValZ;
-      } else {
-        this._shakeOffsetX = noiseValX + strainOffsetX;
-        this._shakeOffsetY = noiseValY + strainOffsetY;
-        this._shakeOffsetZ = noiseValZ;
-      }
-
-      if (this.shakeTimer <= 0) {
-        this.shakeIntensity = 0;
-        this.shakeDuration = 0;
-        this.shakeDirX = 0;
-        this.shakeDirY = 0;
-        this._shakeOffsetX = strainOffsetX;
-        this._shakeOffsetY = strainOffsetY;
-        this._shakeOffsetZ = 0;
-      }
-    } else {
-      this._shakeOffsetX = strainOffsetX;
-      this._shakeOffsetY = strainOffsetY;
-      this._shakeOffsetZ = 0;
-    }
+    this.trauma = Math.max(0, this.trauma - dt * 1.6);
 
     const transforms = this.context.stores.get<TransformComponent>("transform");
     const playerTrans = transforms.get(this.context.refs.player);
     const weaverTrans = transforms.get(this.context.refs.weaver);
-    const trav = this.context.stores
-      .get<TraversalStateComponent>("traversal")
-      .get(this.context.refs.player);
-    const wAI = this.context.stores
-      .get<WeaverAIComponent>("weaverAI")
-      .get(this.context.refs.weaver);
+    const wAI = this.context.stores.get<WeaverAIComponent>("weaverAI").get(this.context.refs.weaver);
 
-    if (playerTrans && trav) {
+    if (playerTrans) {
       const baseY = POST_PROCESSING_PRESETS.CAMERA.DEFAULT_TARGET.y;
       const playerLocalY = playerTrans.y - baseY;
-
-      const isBossEngaging =
+      const engaging =
         wAI && (wAI.state === "STRIKING" || wAI.state === "SHOCKWAVE" || wAI.state === "ASCENDING");
       const lowerLimit = CAMERA_TUNING.LOWER_COMFORT_Y;
 
-      if (isBossEngaging && playerLocalY < lowerLimit) {
-        const desiredScrollY = playerLocalY - lowerLimit;
-        const maxScrollDelta = -Math.max(12.0, this.context.runtime.currentScrollSpeed) * dt;
-
-        this.cameraScrollY = Math.max(
-          CAMERA_TUNING.MIN_SCROLL_Y,
-          Math.max(this.cameraScrollY + maxScrollDelta, desiredScrollY)
-        );
+      if (engaging && playerLocalY < lowerLimit) {
+        // Follow the player down while the boss is on the attack.
+        const desired = playerLocalY - lowerLimit;
+        const maxStep = Math.max(12.0, this.context.runtime.currentScrollSpeed) * dt;
+        this.scrollY = Math.max(CAMERA_TUNING.MIN_SCROLL_Y, Math.max(this.scrollY - maxStep, desired));
       } else {
-        let targetY = 0.0;
+        let targetY = 0;
         if (weaverTrans) {
           const weaverLocalY = weaverTrans.y - baseY;
-          if (weaverLocalY > 10.0) {
-            targetY = Math.min(6.0, (weaverLocalY - 10.0) * 0.3);
-          }
+          if (weaverLocalY > 10.0) targetY = Math.min(6.0, (weaverLocalY - 10.0) * 0.3);
         }
-
-        const panRecoveryFactor = 1.0 - Math.exp(-dt * 5.0);
-        this.cameraScrollY = BABYLON.Scalar.Lerp(this.cameraScrollY, targetY, panRecoveryFactor);
+        this.scrollY += (targetY - this.scrollY) * (1 - Math.exp(-dt * 5.0));
       }
     }
+
+    // Tension narrows the lens by up to 7%: the world closes in as the thread strains.
+    const strainZoom = Math.max(0, (this.tension - 0.427) / 0.573);
+    this.fovTarget = this.baseFov * (1 - 0.07 * strainZoom * strainZoom);
+    const fovSpring = solveSpringDamper(this.fov, this.fovTarget, this.fovVel, dt, 90, 13);
+    this.fov = fovSpring.value;
+    this.fovVel = fovSpring.velocity;
+
+    const rollSpring = solveSpringDamper(this.roll, 0, this.rollVel, dt, 60, 9);
+    this.roll = rollSpring.value;
+    this.rollVel = rollSpring.velocity;
+  }
+
+  /** Smooth, band-limited noise in [-1, 1]; continuous in t for any frame rate. */
+  private noise(t: number, seed: number): number {
+    return (
+      Math.sin(t * 1.0 + seed) * 0.5 +
+      Math.sin(t * 2.31 + seed * 1.7) * 0.3 +
+      Math.sin(t * 4.79 + seed * 2.9) * 0.2
+    );
   }
 
   public render(alpha: number): void {
-    if (!this.tryAcquireCamera()) return;
-    const camera = this.cameraNode;
+    const camera = this.acquire();
     if (!camera) return;
+    const scene = this.context.visualQuery.getScene();
+    this.time += scene ? scene.getEngine().getDeltaTime() / 1000 : 1 / 60;
 
     const preset = POST_PROCESSING_PRESETS.CAMERA;
-    const pNode = this.context.visualQuery.getTransformNode(this.context.refs.player);
+    const scrollY = this.prevScrollY + (this.scrollY - this.prevScrollY) * alpha;
 
-    let targetScrollY = this.cameraScrollY;
-    if (pNode) {
-      const baseY = preset.DEFAULT_TARGET.y;
-      const playerLocalY = pNode.position.y - baseY;
-      const trav = this.context.stores
-        .get<TraversalStateComponent>("traversal")
-        .get(this.context.refs.player);
-      const wAI = this.context.stores
-        .get<WeaverAIComponent>("weaverAI")
-        .get(this.context.refs.weaver);
-
-      const isBossEngaging =
-        wAI && (wAI.state === "STRIKING" || wAI.state === "SHOCKWAVE" || wAI.state === "ASCENDING");
-
-      if (isBossEngaging && trav && playerLocalY < CAMERA_TUNING.LOWER_COMFORT_Y) {
-        targetScrollY = this.cameraScrollY + (playerLocalY - CAMERA_TUNING.LOWER_COMFORT_Y) * alpha;
-      }
+    // Trauma shake: amplitude scales with trauma squared, frequency ~ 24 Hz.
+    const shake = this.trauma * this.trauma * this.shakeScale;
+    const t = this.time * 24;
+    let sx = this.noise(t, 1.3) * shake * 0.9;
+    let sy = this.noise(t, 7.9) * shake * 0.9;
+    const sz = this.noise(t, 4.1) * shake * 0.5;
+    const len = Math.hypot(this.shakeDirX, this.shakeDirY);
+    if (len > 0 && shake > 0) {
+      // Bias motion along the hit direction so impacts feel like they push.
+      const dx = this.shakeDirX / len;
+      const dy = this.shakeDirY / len;
+      const along = (sx * dx + sy * dy) * 0.85;
+      const across = (-sx * dy + sy * dx) * 0.25;
+      sx = along * dx - across * dy;
+      sy = along * dy + across * dx;
     }
+    // Overload tremble while the tether is at breaking point.
+    const tremble = this.strain * 0.2 * this.shakeScale;
+    sx += this.noise(this.time * 60, 11.0) * tremble;
+    sy += this.noise(this.time * 60, 17.0) * tremble;
 
-    camera.position.set(
-      preset.DEFAULT_POS.x + this._shakeOffsetX,
-      preset.DEFAULT_POS.y + targetScrollY + this._shakeOffsetY,
-      preset.DEFAULT_POS.z + this._shakeOffsetZ
-    );
-    this.cameraTarget.set(
-      preset.DEFAULT_TARGET.x + this._shakeOffsetX * 0.25,
-      preset.DEFAULT_TARGET.y + targetScrollY + this._shakeOffsetY * 0.25,
+    camera.position.set(preset.DEFAULT_POS.x + sx, preset.DEFAULT_POS.y + scrollY + sy, preset.DEFAULT_POS.z + sz);
+    this.target.set(
+      preset.DEFAULT_TARGET.x + sx * 0.25,
+      preset.DEFAULT_TARGET.y + scrollY + sy * 0.25,
       preset.DEFAULT_TARGET.z
     );
-    camera.setTarget(this.cameraTarget);
+    camera.setTarget(this.target);
+
+    camera.fov = this.prevFov + (this.fov - this.prevFov) * alpha;
+    const roll =
+      this.prevRoll + (this.roll - this.prevRoll) * alpha + this.noise(t, 23.0) * shake * 0.03;
+    // setTarget() resets roll, so apply it afterwards.
+    camera.rotation.z = roll;
   }
 
   public dispose(): void {
     this._tracker.clear();
+  }
+}
+
+
+
+● ./src/visual/lighting/EnvironmentStudio.ts
+────────────────────────────────────────────────────
+import * as BABYLON from "@babylonjs/core";
+
+/** Layer used only by the studio meshes; the game camera never sees it. */
+const STUDIO_LAYER = 0x10000000;
+
+/**
+ * Builds the image-based lighting for the scene without loading anything.
+ *
+ * A tiny invisible "photo studio" (a graded dome plus a few HDR softbox
+ * strips in the game's palette) is captured once by a reflection probe, then
+ * GGX-prefiltered so rough and glossy materials each get the right blur.
+ * The result drives reflections on the silk, carapace and metal, and its
+ * spherical harmonics drive ambient irradiance. The studio meshes are
+ * disposed after capture, so it costs nothing per frame.
+ */
+export async function createStudioEnvironment(
+  scene: BABYLON.Scene,
+  size = 256
+): Promise<BABYLON.BaseTexture | null> {
+  const engine = scene.getEngine();
+  const caps = engine.getCaps();
+  const canFloat = caps.textureHalfFloatRender || caps.textureFloatRender;
+
+  const meshes: BABYLON.Mesh[] = [];
+  const materials: BABYLON.Material[] = [];
+
+  // Unlit PBR keeps HDR values (StandardMaterial clamps emissive to 1), and
+  // a disabled image-processing config keeps the capture linear and untonemapped.
+  const linear = new BABYLON.ImageProcessingConfiguration();
+  linear.isEnabled = false;
+  const emissive = (name: string, color: BABYLON.Color3, albedo = BABYLON.Color3.Black()): BABYLON.PBRMaterial => {
+    const m = new BABYLON.PBRMaterial(name, scene);
+    m.unlit = true;
+    m.albedoColor = albedo;
+    m.emissiveColor = color;
+    m.backFaceCulling = false;
+    m.fogEnabled = false;
+    m.imageProcessingConfiguration = linear;
+    materials.push(m);
+    return m;
+  };
+
+  // Graded dome: violet floor bounce, near-black walls, a cool zenith.
+  const dome = BABYLON.MeshBuilder.CreateSphere(
+    "studio_dome",
+    { diameter: 100, segments: 32, sideOrientation: BABYLON.Mesh.BACKSIDE },
+    scene
+  );
+  const positions = dome.getVerticesData(BABYLON.VertexBuffer.PositionKind)!;
+  const colors: number[] = [];
+  for (let i = 0; i < positions.length; i += 3) {
+    const y = positions[i + 1] / 50; // -1 bottom .. 1 top
+    const z = positions[i + 2] / 50;
+    const ground = Math.max(0, -y);
+    const sky = Math.max(0, y);
+    const behind = Math.max(0, z) * 0.35;
+    colors.push(
+      0.012 + ground * 0.16 + sky * 0.05 + behind * 0.04,
+      0.01 + ground * 0.035 + sky * 0.075 + behind * 0.05,
+      0.025 + ground * 0.3 + sky * 0.14 + behind * 0.09,
+      1
+    );
+  }
+  dome.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors);
+  // Unlit: albedo (white) times vertex colour is the output colour.
+  dome.material = emissive("studio_dome_mat", BABYLON.Color3.Black(), BABYLON.Color3.White());
+  dome.useVertexColors = true;
+  meshes.push(dome);
+
+  // Softboxes: shape the highlights that slide across glossy surfaces.
+  const strip = (
+    name: string,
+    w: number,
+    h: number,
+    pos: BABYLON.Vector3,
+    color: BABYLON.Color3
+  ): void => {
+    const p = BABYLON.MeshBuilder.CreatePlane(name, { width: w, height: h }, scene);
+    p.position.copyFrom(pos);
+    p.lookAt(BABYLON.Vector3.Zero());
+    p.material = emissive(`${name}_mat`, color);
+    meshes.push(p);
+  };
+  // Tall cool key strip, front-left (matches the key light's direction).
+  strip("studio_key", 4, 26, new BABYLON.Vector3(-24, 14, -26), new BABYLON.Color3(2.6, 2.55, 2.8));
+  // Magenta-violet kicker, front-right.
+  strip("studio_kick", 3, 20, new BABYLON.Vector3(28, 2, -18), new BABYLON.Color3(1.8, 0.4, 2.1));
+  // Overhead panel: the warm "hatch" at the top of the shaft.
+  strip("studio_top", 26, 10, new BABYLON.Vector3(0, 42, 4), new BABYLON.Color3(3.6, 3.0, 2.4));
+  // Cyan back-rim strips, behind the subject.
+  strip("studio_rim_l", 3, 36, new BABYLON.Vector3(-14, 6, 40), new BABYLON.Color3(0.6, 2.6, 3.4));
+  strip("studio_rim_r", 3, 36, new BABYLON.Vector3(16, 6, 40), new BABYLON.Color3(0.6, 2.6, 3.4));
+  // Acid-green floor glow that echoes the HUD.
+  strip("studio_floor", 30, 8, new BABYLON.Vector3(0, -40, -6), new BABYLON.Color3(0.3, 1.4, 0.45));
+
+  for (const m of meshes) {
+    m.layerMask = STUDIO_LAYER;
+    m.isPickable = false;
+  }
+
+  const probe = new BABYLON.ReflectionProbe("studioProbe", size, scene, true, canFloat);
+  probe.position.set(0, 0, 0);
+  probe.refreshRate = BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+  for (const m of meshes) probe.renderList!.push(m);
+  const cube = probe.cubeTexture;
+  cube.gammaSpace = false;
+
+  try {
+    await new Promise<void>((resolve) => {
+      cube.onAfterRenderObservable.addOnce(() => resolve());
+      // Render the probe now rather than waiting for the game loop.
+      cube.render();
+      engine.flushFramebuffer?.();
+      // Some drivers only resolve on the next frame; guard with a timeout.
+      setTimeout(resolve, 500);
+    });
+
+    if (engine._features?.allowTexturePrefiltering) {
+      const filtering = new BABYLON.HDRFiltering(engine, { hdrScale: 1, quality: 4096 });
+      await filtering.prefilter(cube);
+    }
+
+    // Detach from the probe so disposing the studio keeps the texture alive.
+    probe.renderList!.length = 0;
+    scene.customRenderTargets = scene.customRenderTargets.filter((t) => t !== cube);
+    const index = scene.reflectionProbes.indexOf(probe);
+    if (index >= 0) scene.reflectionProbes.splice(index, 1);
+    for (const m of meshes) m.dispose();
+    for (const m of materials) m.dispose();
+    return cube;
+  } catch (err) {
+    console.warn("[EnvironmentStudio] Capture failed; continuing without IBL.", err);
+    for (const m of meshes) m.dispose();
+    for (const m of materials) m.dispose();
+    probe.dispose();
+    return null;
   }
 }
 
@@ -20121,213 +20159,341 @@ import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
 import { GameEvent } from "../../core/events/GameEvents";
 import { SystemContext } from "../../core/engine/SystemContext";
+import { POST_PROCESSING_PRESETS, LIGHTING_RIG } from "../../core/engine/ArenaConfig";
+import { getQualityTier } from "../scene/QualityTier";
+import { VisualRegistry } from "../scene/VisualRegistry";
 import * as BABYLON from "@babylonjs/core";
 
+/**
+ * The whole scene's direct lighting: a fixed budget of eight lights that
+ * every material is allowed to see (RenderSystem raises maxSimultaneousLights
+ * to LIGHTING_RIG.MAX_LIGHTS on every material). Nothing else may create
+ * lights: a light past the budget silently lights nothing, and adding one at
+ * runtime forces every material to recompile.
+ *
+ *   key      directional, casts the only shadows, follows the camera
+ *   rim      directional from behind, cool edge light on silhouettes
+ *   ambient  hemispheric fill, violet ground bounce
+ *   uplight  spot from the shaft floor, gives the backdrop depth
+ *   weaver   point riding the boss, tinted by its phase hue
+ *   wkey     spot that keeps the boss's carapace modelled from the front
+ *   player   point riding the cocoon, tinted by tether tension
+ *   fx       point reused for muzzle flashes, impacts and deaths
+ */
 export class LightingSystem implements ISystem {
   readonly phase = SystemPhase.RenderSync;
-  readonly initPhase = InitPhase.World;
+  // Bootstrap: the shadow generator must exist before entities spawn.
+  readonly initPhase = InitPhase.Bootstrap;
 
   private _tracker = new SubscriptionTracker();
+  private lights: BABYLON.Light[] = [];
+
+  private key: BABYLON.DirectionalLight | null = null;
+  private rim: BABYLON.DirectionalLight | null = null;
+  private ambient: BABYLON.HemisphericLight | null = null;
+  private uplight: BABYLON.SpotLight | null = null;
   private weaverLight: BABYLON.PointLight | null = null;
-  private weaverKeyLight: BABYLON.SpotLight | null = null;
-  private rimLight: BABYLON.DirectionalLight | null = null;
-  private fillLights: BABYLON.PointLight[] = [];
-  private targetColor = new BABYLON.Color3(1.0, 1.0, 1.0);
-  private currentColor = new BABYLON.Color3(1.0, 1.0, 1.0);
+  private weaverKey: BABYLON.SpotLight | null = null;
+  private playerLight: BABYLON.PointLight | null = null;
+  private fxLight: BABYLON.PointLight | null = null;
+  private shadowGen: BABYLON.ShadowGenerator | null = null;
 
-private flashTimer = 0.0;
-  private isFlashing = false;
+  private weaverTarget = new BABYLON.Color3(1, 1, 1);
+  private weaverColor = new BABYLON.Color3(1, 1, 1);
+  private playerTarget = new BABYLON.Color3(0.13, 0.77, 0.37);
+  private tension = 0;
 
-  private duckIntensity = 1.0;
-  private sceneLights: { light: BABYLON.Light; baseIntensity: number }[] = [];
+  private fxIntensity = 0;
+  private fxDecay = 12;
+  private fxColor = new BABYLON.Color3(1, 1, 1);
+
+  private flashTimer = 0;
+  private duck = 1.0;
+  private time = 0;
 
   constructor(private context: SystemContext) {}
 
   public init(): void {
     const scene = this.context.visualQuery.getScene();
     if (!scene) return;
+    const rig = LIGHTING_RIG;
+    const tier = getQualityTier();
 
-    this.weaverLight = new BABYLON.PointLight(
-      "weaverEmotionLight",
-      new BABYLON.Vector3(0, 5, -5),
+    this.key = new BABYLON.DirectionalLight("keyLight", new BABYLON.Vector3(-0.38, -0.72, 0.58), scene);
+    this.key.intensity = rig.KEY.INTENSITY;
+    this.key.diffuse = rig.KEY.COLOR.clone();
+    this.key.specular = rig.KEY.COLOR.clone();
+    this.key.shadowMinZ = 1;
+    this.key.shadowMaxZ = 140;
+    this.key.autoUpdateExtends = false;
+    this.key.autoCalcShadowZBounds = false;
+    // Light-space box that covers the visible slice of the shaft, not all 140 units.
+    this.key.orthoLeft = -26;
+    this.key.orthoRight = 26;
+    this.key.orthoTop = 34;
+    this.key.orthoBottom = -34;
+
+    this.rim = new BABYLON.DirectionalLight("rimLight", new BABYLON.Vector3(0.0, -0.32, -0.95), scene);
+    // No x component: a sideways rim would graze the side walls and glare into the lens.
+    this.rim.intensity = rig.RIM.INTENSITY;
+    this.rim.diffuse = rig.RIM.COLOR.clone();
+    this.rim.specular = rig.RIM.COLOR.clone();
+
+    this.ambient = new BABYLON.HemisphericLight("ambientLight", new BABYLON.Vector3(0, 1, -0.35), scene);
+    this.ambient.intensity = rig.AMBIENT.INTENSITY;
+    this.ambient.diffuse = rig.AMBIENT.SKY.clone();
+    this.ambient.groundColor = rig.AMBIENT.GROUND.clone();
+    this.ambient.specular = BABYLON.Color3.Black();
+
+    this.uplight = new BABYLON.SpotLight(
+      "shaftUplight",
+      new BABYLON.Vector3(0, -14, -6),
+      new BABYLON.Vector3(0, 1, 0.45),
+      Math.PI * 0.45,
+      2.2,
       scene
     );
-    this.weaverLight.intensity = 2.0;
-    this.weaverLight.range = 18.0;
-    this.weaverLight.diffuse = this.currentColor;
-    this.weaverLight.specular = new BABYLON.Color3(0.3, 0.3, 0.3);
+    this.uplight.intensity = rig.UPLIGHT.INTENSITY;
+    this.uplight.range = 70;
+    this.uplight.diffuse = rig.UPLIGHT.COLOR.clone();
+    this.uplight.specular = rig.UPLIGHT.COLOR.scale(0.5);
 
-    this.weaverKeyLight = new BABYLON.SpotLight(
-      "weaverCarapaceKeyLight",
-      new BABYLON.Vector3(0, 6, -11),
-      new BABYLON.Vector3(0.08, -0.18, 1.0),
-      Math.PI * 0.34,
-      2.4,
+    this.weaverLight = new BABYLON.PointLight("weaverEmotionLight", new BABYLON.Vector3(0, 30, -6), scene);
+    this.weaverLight.intensity = rig.WEAVER.INTENSITY;
+    this.weaverLight.range = rig.WEAVER.RANGE;
+    this.weaverLight.diffuse = this.weaverColor;
+    this.weaverLight.specular = this.weaverColor;
+
+    this.weaverKey = new BABYLON.SpotLight(
+      "weaverKeyLight",
+      new BABYLON.Vector3(-6, 40, -16),
+      new BABYLON.Vector3(0.3, -0.35, 1),
+      Math.PI * 0.32,
+      3,
       scene
     );
-    this.weaverKeyLight.intensity = 3.0;
-    this.weaverKeyLight.range = 28.0;
-    this.weaverKeyLight.diffuse = new BABYLON.Color3(1.0, 1.0, 1.0);
-    this.weaverKeyLight.specular = new BABYLON.Color3(0.4, 0.4, 0.4);
+    this.weaverKey.intensity = rig.WEAVER_KEY.INTENSITY;
+    this.weaverKey.range = rig.WEAVER_KEY.RANGE;
+    this.weaverKey.diffuse = rig.WEAVER_KEY.COLOR.clone();
+    this.weaverKey.specular = rig.WEAVER_KEY.COLOR.clone();
 
-    this.rimLight = new BABYLON.DirectionalLight(
-      "rimLight",
-      new BABYLON.Vector3(-0.22, 0.28, -0.94),
-      scene
-    );
-    this.rimLight.intensity = 1.8;
-    this.rimLight.diffuse = new BABYLON.Color3(1.0, 1.0, 1.0);
-    this.rimLight.specular = new BABYLON.Color3(0.3, 0.3, 0.3);
+    this.playerLight = new BABYLON.PointLight("playerTensionLight", new BABYLON.Vector3(0, 10, -2), scene);
+    this.playerLight.intensity = rig.PLAYER.BASE_INTENSITY;
+    this.playerLight.range = rig.PLAYER.RANGE;
+    this.playerLight.diffuse = this.playerTarget.clone();
+    this.playerLight.specular = this.playerLight.diffuse;
 
-    // Cache all other existing environment lights
-    scene.lights.forEach((light) => {
-      if (light !== this.weaverLight && light !== this.weaverKeyLight && light !== this.weaverKeyLight) {
-        this.sceneLights.push({ light, baseIntensity: light.intensity });
-      }
-    });
+    this.fxLight = new BABYLON.PointLight("fxFlashLight", new BABYLON.Vector3(0, 0, -3), scene);
+    this.fxLight.intensity = 0;
+    this.fxLight.range = 18;
+    this.fxLight.diffuse = this.fxColor;
+    this.fxLight.specular = this.fxColor;
 
-    // Add fill lights distributed throughout the arena for uniform lighting
-    const fillLightPositions = [
-      new BABYLON.Vector3(-8, 20, -8),
-      new BABYLON.Vector3(8, 20, -8),
-      new BABYLON.Vector3(-8, 0, -8),
-      new BABYLON.Vector3(8, 0, -8),
-      new BABYLON.Vector3(-8, -20, -8),
-      new BABYLON.Vector3(8, -20, -8),
-      new BABYLON.Vector3(0, 30, -10),
-      new BABYLON.Vector3(0, -30, -10)
+    this.lights = [
+      this.key,
+      this.rim,
+      this.ambient,
+      this.uplight,
+      this.weaverLight,
+      this.weaverKey,
+      this.playerLight,
+      this.fxLight
     ];
-
-    for (let i = 0; i < fillLightPositions.length; i++) {
-      const fillLight = new BABYLON.PointLight(
-        `fillLight_${i}`,
-        fillLightPositions[i],
-        scene
-      );
-      fillLight.intensity = 0.6;
-      fillLight.range = 25.0;
-      fillLight.diffuse = new BABYLON.Color3(0.95, 0.97, 1.0);
-      fillLight.specular = new BABYLON.Color3(0.2, 0.2, 0.2);
-      this.fillLights.push(fillLight);
+    // Inverse-square falloff with a smooth cutoff at `range`: local lights
+    // pool naturally instead of washing the whole shaft.
+    for (const l of [this.weaverLight, this.weaverKey, this.playerLight, this.fxLight, this.uplight]) {
+      l.falloffType = BABYLON.Light.FALLOFF_GLTF;
     }
 
-this._tracker.add(
-      this.context.broker.subscribe(GameEvent.WEAVER_STATE_CHANGE, (payload) => {
-        this.setWeaverPhaseHue(payload.hue);
+    if (tier.shadows) {
+      const gen = new BABYLON.ShadowGenerator(tier.shadowMapSize, this.key);
+      gen.bias = 0.0012;
+      gen.normalBias = 0.018;
+      gen.darkness = POST_PROCESSING_PRESETS.RENDERER.SHADOW_DARKNESS;
+      gen.transparencyShadow = true;
+      if (tier.softShadows) {
+        // Percentage-closer soft shadows: crisp at contact, softer with distance.
+        gen.useContactHardeningShadow = true;
+        gen.contactHardeningLightSizeUVRatio = 0.035;
+        gen.filteringQuality = BABYLON.ShadowGenerator.QUALITY_MEDIUM;
+      } else {
+        gen.usePercentageCloserFiltering = true;
+        gen.filteringQuality = BABYLON.ShadowGenerator.QUALITY_LOW;
+      }
+      this.shadowGen = gen;
+      (this.context.visualRegistry as VisualRegistry).setShadowGenerator(gen);
+    }
+
+    this.subscribe();
+  }
+
+  private subscribe(): void {
+    const broker = this.context.broker;
+    this._tracker.add(
+      broker.subscribe(GameEvent.WEAVER_STATE_CHANGE, (payload) => {
+        this.weaverTarget.copyFrom(ColorCache.getColor(payload.hue));
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.WEAVER_DAMAGED, (payload) => {
+      broker.subscribe(GameEvent.TETHER_TENSION_CHANGE, ({ tension }) => {
+        this.tension = tension;
+        const c = LIGHTING_RIG.PLAYER;
+        const col = tension >= 0.8 ? c.STAGE3 : tension >= 0.427 ? c.STAGE2 : c.STAGE1;
+        this.playerTarget.copyFrom(col);
+      })
+    );
+    this._tracker.add(
+      broker.subscribe(GameEvent.WEAVER_DAMAGED, (payload) => {
         if (payload && payload.amount >= 25) {
-          this.duckIntensity = 0.15;
+          this.duck = 0.25;
+          this.flash(0, 0, 1.0, 0.95, 0.9, 30, 6, true);
         }
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.PLAYER_DAMAGED, (payload) => {
+      broker.subscribe(GameEvent.PLAYER_DAMAGED, (payload) => {
         if (payload && payload.amount > 0 && payload.source !== "TETHER_SNAP") {
-          this.duckIntensity = 0.15;
+          this.duck = 0.35;
+          this.flashAtPlayer(1.0, 0.15, 0.2, 16, 8);
         }
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.WEAVER_DIED, () => {
-        this.triggerFlash();
+      broker.subscribe(GameEvent.WEAVER_SHOOT, (p) => {
+        if (p.isRelease) this.flash(p.x, p.y, 0.85, 0.95, 1.0, 22, 26);
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.PLAYER_DIED, () => {
-        this.triggerFlash();
+      broker.subscribe(GameEvent.PROJECTILE_IMPACT, (p) => {
+        this.flash(p.x, p.y, 0.9, 0.95, 1.0, p.hitPlayer ? 14 : 8, 18);
       })
     );
+    this._tracker.add(
+      broker.subscribe(GameEvent.PLAYER_STATE_CHANGE, (p) => {
+        if (p.state === "LAUNCHING" && (p.launchPower ?? 0) >= 0.555) {
+          const col = this.playerTarget;
+          this.flashAtPlayer(col.r, col.g, col.b, 10 + 14 * (p.launchPower ?? 0), 7);
+        }
+      })
+    );
+    this._tracker.add(broker.subscribe(GameEvent.WEAVER_DIED, () => this.triggerDeathFlash()));
+    this._tracker.add(broker.subscribe(GameEvent.PLAYER_DIED, () => this.triggerDeathFlash()));
+    this._tracker.add(
+      broker.subscribe(GameEvent.GAME_RESET, () => {
+        this.duck = 1;
+        this.fxIntensity = 0;
+        this.flashTimer = 0;
+        this.tension = 0;
+      })
+    );
+  }
+
+  /** Reuses the single fx light; a brighter flash wins over a fading one. */
+  private flash(
+    x: number,
+    y: number,
+    r: number,
+    g: number,
+    b: number,
+    intensity: number,
+    decay: number,
+    atWeaver = false
+  ): void {
+    if (!this.fxLight || intensity < this.fxIntensity * 0.6) return;
+    if (atWeaver) {
+      const node = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
+      if (node) {
+        x = node.position.x;
+        y = node.position.y;
+      }
+    }
+    this.fxLight.position.set(x, y, -3.5);
+    this.fxColor.set(r, g, b);
+    this.fxIntensity = intensity;
+    this.fxDecay = decay;
+  }
+
+  private flashAtPlayer(r: number, g: number, b: number, intensity: number, decay: number): void {
+    const node = this.context.visualQuery.getTransformNode(this.context.refs.player);
+    if (node) this.flash(node.position.x, node.position.y, r, g, b, intensity, decay);
+  }
+
+  private triggerDeathFlash(): void {
+    this.flashTimer = 0.6;
+    this.weaverColor.set(3, 3, 3);
   }
 
   public update(dt: number): void {
-if (!this.weaverLight) return;
+    this.time += dt;
+    if (this.duck < 1) this.duck = Math.min(1, this.duck + dt * 3.5);
 
-    if (this.duckIntensity < 1.0) {
-      this.duckIntensity = Math.min(1.0, this.duckIntensity + dt * 5.0);
+    if (this.flashTimer > 0) this.flashTimer -= dt;
+    const hueRate = this.flashTimer > 0 ? 5 : 4;
+    BABYLON.Color3.LerpToRef(this.weaverColor, this.weaverTarget, Math.min(1, dt * hueRate), this.weaverColor);
+
+    if (this.playerLight) {
+      BABYLON.Color3.LerpToRef(
+        this.playerLight.diffuse,
+        this.playerTarget,
+        Math.min(1, dt * 10),
+        this.playerLight.diffuse
+      );
     }
 
-    // Duck PBR Environment intensity
+    if (this.fxIntensity > 0) {
+      this.fxIntensity *= Math.exp(-this.fxDecay * dt);
+      if (this.fxIntensity < 0.05) this.fxIntensity = 0;
+    }
+  }
+
+  /** Positions follow interpolated nodes, so this runs at display rate. */
+  public render(): void {
     const scene = this.context.visualQuery.getScene();
-    if (scene) {
-      scene.environmentIntensity = 1.45 * this.duckIntensity;
-    }
+    if (!scene || !this.key) return;
+    const rig = LIGHTING_RIG;
+    const duck = this.duck;
 
-    // Duck direct lights
-    for (let i = 0; i < this.sceneLights.length; i++) {
-      const item = this.sceneLights[i];
-      if (item.light && !item.light.isDisposed) {
-        item.light.intensity = item.baseIntensity * this.duckIntensity;
-      }
-    }
+    const cam = scene.activeCamera;
+    const camY = cam ? cam.position.y : POST_PROCESSING_PRESETS.CAMERA.DEFAULT_POS.y;
+    // Keep the shadow frustum centred on what the camera sees.
+    this.key.position.set(-this.key.direction.x * 60, camY - this.key.direction.y * 60, -this.key.direction.z * 60);
+    this.key.intensity = rig.KEY.INTENSITY * duck;
+    this.rim!.intensity = rig.RIM.INTENSITY * (0.6 + 0.4 * duck);
+    this.ambient!.intensity = rig.AMBIENT.INTENSITY * duck;
+    this.uplight!.position.y = camY - 28;
+    this.uplight!.intensity = rig.UPLIGHT.INTENSITY * (0.85 + 0.15 * Math.sin(this.time * 0.7)) * duck;
+    scene.environmentIntensity = rig.ENVIRONMENT_INTENSITY * (0.55 + 0.45 * duck);
 
     const weaverNode = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
-    if (weaverNode) {
-      this.weaverLight.position.copyFrom(weaverNode.position);
-      this.weaverLight.position.y = weaverNode.position.y + 1.4;
-      this.weaverLight.position.z = weaverNode.position.z - 5.5;
-
-      if (this.weaverKeyLight) {
-        this.weaverKeyLight.position.set(
-          weaverNode.position.x - 1.6,
-          weaverNode.position.y + 2.6,
-          weaverNode.position.z - 11.0
-        );
-        this.weaverKeyLight.direction.set(0.12, -0.18, 1.0);
+    if (weaverNode && this.weaverLight) {
+      this.weaverLight.position.set(weaverNode.position.x, weaverNode.position.y + 1.4, weaverNode.position.z - 5.5);
+      this.weaverLight.intensity = rig.WEAVER.INTENSITY * (this.flashTimer > 0 ? 2.2 : 1);
+      if (this.weaverKey) {
+        const p = weaverNode.position;
+        this.weaverKey.position.set(p.x - 5, p.y + 7, p.z - 14);
+        this.weaverKey.direction.set(5, -7, 14);
+        this.weaverKey.intensity = rig.WEAVER_KEY.INTENSITY * (0.5 + 0.5 * duck);
       }
     }
 
-    if (this.isFlashing) {
-      this.flashTimer -= dt;
-      if (this.flashTimer <= 0) {
-        this.isFlashing = false;
-      }
-      BABYLON.Color3.LerpToRef(
-        this.currentColor,
-        this.targetColor,
-        Math.min(1, dt * 5.0),
-        this.currentColor
-      );
-    } else {
-      BABYLON.Color3.LerpToRef(
-        this.currentColor,
-        this.targetColor,
-        Math.min(1, dt * 4),
-        this.currentColor
-      );
+    const playerNode = this.context.visualQuery.getTransformNode(this.context.refs.player);
+    if (playerNode && this.playerLight) {
+      this.playerLight.position.set(playerNode.position.x, playerNode.position.y, playerNode.position.z - 1.6);
+      const t = this.tension;
+      const pulse = t >= 0.8 ? 0.25 * Math.sin(this.time * 28) : 0;
+      this.playerLight.intensity =
+        rig.PLAYER.BASE_INTENSITY + rig.PLAYER.TENSION_INTENSITY * t * t * (1 + pulse);
     }
 
-    this.weaverLight.diffuse.copyFrom(this.currentColor);
-    if (this.weaverKeyLight) {
-      this.weaverKeyLight.intensity = this.isFlashing ? 4.5 : 3.0;
-    }
-  }
-
-  private triggerFlash(): void {
-    this.isFlashing = true;
-    this.flashTimer = 0.6;
-    this.currentColor.set(3.0, 3.0, 3.0);
-  }
-
-  private setWeaverPhaseHue(colorHex: string): void {
-    this.targetColor.copyFrom(ColorCache.getColor(colorHex));
+    if (this.fxLight) this.fxLight.intensity = this.fxIntensity;
   }
 
   public dispose(): void {
     this._tracker.clear();
-    if (this.weaverLight) this.weaverLight.dispose();
-    if (this.weaverKeyLight) this.weaverKeyLight.dispose();
-    if (this.rimLight) this.rimLight.dispose();
-    for (const fillLight of this.fillLights) {
-      fillLight.dispose();
-    }
-    this.fillLights = [];
+    this.shadowGen?.dispose();
+    this.shadowGen = null;
+    for (const l of this.lights) l.dispose();
+    this.lights = [];
   }
 }
 
@@ -20593,6 +20759,11 @@ export class ArenaGeometry {
     wallMaterial.roughness = 0.85;
     wallMaterial.albedoColor = new BABYLON.Color3(0.043, 0.051, 0.063);
 
+    // Concrete is a poor mirror: low F0 and damped reflections, or grazing
+    // camera angles turn the side walls into bright Fresnel mirrors.
+    wallMaterial.metallicF0Factor = 0.25;
+    wallMaterial.environmentIntensity = 0.35;
+
     const panelMaterial = new BABYLON.PBRMaterial("panelMat", this.scene);
     panelMaterial.metallic = 0.25;
     panelMaterial.roughness = 0.65;
@@ -20603,10 +20774,15 @@ export class ArenaGeometry {
     verticalGrooveMaterial.roughness = 0.98;
     verticalGrooveMaterial.metallic = 0.0;
 
+    panelMaterial.metallicF0Factor = 0.5;
+    panelMaterial.environmentIntensity = 0.5;
+
     const backdropMaterial = new BABYLON.PBRMaterial("shaftBackdropMat", this.scene);
     backdropMaterial.metallic = 0.0;
     backdropMaterial.roughness = 0.94;
     backdropMaterial.albedoColor = new BABYLON.Color3(0.026, 0.03, 0.037);
+    backdropMaterial.metallicF0Factor = 0.3;
+    backdropMaterial.environmentIntensity = 0.6;
 
     const backdropPanelMaterial = new BABYLON.PBRMaterial("shaftBackdropPanelMat", this.scene);
     backdropPanelMaterial.metallic = 0.05;
@@ -20656,6 +20832,8 @@ export class ArenaGeometry {
         })
         .then((textures) => {
           configurePBRTextures(wallMaterial, textures);
+          // Box side faces span 4 (u) by 140 (v) units: tile so concrete keeps real scale.
+          tileTextures(textures, 0.7, ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT / 6);
           wallMaterial.enableSpecularAntiAliasing = true;
           wallMaterial.forceIrradianceInFragment = true;
         }),
@@ -20672,6 +20850,7 @@ export class ArenaGeometry {
         })
         .then((textures) => {
           configurePBRTextures(panelMaterial, textures);
+          tileTextures(textures, 6, 1.5);
           panelMaterial.enableSpecularAntiAliasing = true;
           panelMaterial.forceIrradianceInFragment = true;
         }),
@@ -20693,6 +20872,7 @@ export class ArenaGeometry {
         })
         .then((textures) => {
           configurePBRTextures(backdropMaterial, textures);
+          tileTextures(textures, 2.6, ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT / 11);
           backdropMaterial.enableSpecularAntiAliasing = true;
           backdropMaterial.forceIrradianceInFragment = true;
         })
@@ -20832,42 +21012,7 @@ export class ArenaGeometry {
     backdropDentBase.isVisible = false;
     backdropDentBase.receiveShadows = true;
 
-    const backdropPanelCount = 28;
-    const backdropPanelSpacing = wallHeight / backdropPanelCount;
-    for (let i = 0; i < backdropPanelCount; i++) {
-      const panelY = (i - backdropPanelCount / 2) * backdropPanelSpacing + wallHeight * 0.1;
-      const bandOffset = Math.sin(i * 2.17) * backdropWidth * 0.16;
-      const panelWidth = backdropWidth * (0.28 + Math.abs(Math.sin(i * 1.31)) * 0.24);
-      const panelHeight = backdropPanelSpacing * (0.62 + Math.abs(Math.cos(i * 0.93)) * 0.42);
-      const panelDepth = 0.09 + Math.abs(Math.sin(i * 4.73)) * 0.07;
-
-      // Vary panel material for color variety
-      const materialVariant = i % 4;
-      let panelBase;
-      if (materialVariant === 0) panelBase = backdropPanelBase;
-      else if (materialVariant === 1) panelBase = backdropPanelBase2;
-      else if (materialVariant === 2) panelBase = backdropPanelBase3;
-      else panelBase = backdropPanelBase4;
-
-      const backdropPanel = panelBase.createInstance(`backdropPanel_${i}`);
-      backdropPanel.position.set(bandOffset, panelY, backdropZ - 0.22);
-      backdropPanel.scaling.set(panelWidth, panelHeight, panelDepth);
-
-      backdropPanel.metadata = { type: "scrolling_backdrop_panel", index: i, initialY: panelY };
-
-      if (i % 3 !== 1) {
-        const seam = backdropGashBase.createInstance(`backdropPanelSeam_${i}`);
-        seam.position.set(
-          bandOffset + Math.sin(i * 5.1) * panelWidth * 0.38,
-          panelY + Math.cos(i * 2.9) * panelHeight * 0.24,
-          backdropZ - 0.285
-        );
-        seam.scaling.set(panelWidth * (0.32 + Math.abs(Math.cos(i * 1.7)) * 0.24), 0.035, 0.12);
-        seam.rotation.z = Math.sin(i * 1.9) * 0.34;
-
-        seam.metadata = { type: "scrolling_backdrop_gash", index: i, initialY: seam.position.y };
-      }
-    }
+    this.buildShaftStructure(panelMaterial, wallHeight, backdropWidth, backdropZ);
 
     const gashCount = 34;
     const gashSpacing = wallHeight / gashCount;
@@ -20904,17 +21049,17 @@ export class ArenaGeometry {
         );
         damageMesh.rotation.z = Math.sin(i * 3.1) * 1.4 + Math.cos(i * 1.5) * 0.5;
       } else {
-        // Shallow dent
-        damageMesh = backdropDentBase.createInstance(`backdropDent_${i}`);
+        // Hairline crack branch
+        damageMesh = backdropCrackBase.createInstance(`backdropDent_${i}`);
         damageMesh.position.set(
           scratchX - Math.sin(i * 2.1) * backdropWidth * 0.18,
           scratchY + Math.cos(i * 1.8) * 0.4,
           backdropZ - 0.26
         );
         damageMesh.scaling.set(
-          0.15 + Math.abs(Math.cos(i * 2.4)) * 0.12,
-          0.25 + Math.abs(Math.sin(i * 1.9)) * 0.2,
-          0.18
+          0.015 + Math.abs(Math.cos(i * 2.4)) * 0.02,
+          0.6 + Math.abs(Math.sin(i * 1.9)) * 0.7,
+          0.08
         );
         damageMesh.rotation.z = Math.cos(i * 2.7) * 0.6;
       }
@@ -21002,6 +21147,203 @@ export class ArenaGeometry {
       rightTick.metadata = { type: "scrolling_tick", index: i, initialY: initialY };
     }
   }
+
+  /**
+   * The machinery of the shaft: steel girders spanning the back wall with
+   * caution lamps, guide rails with brackets near each wall, and hanging
+   * cable runs. Repeating pieces are instances tagged for ParallaxScrollSystem.
+   */
+  private buildShaftStructure(
+    panelMaterial: BABYLON.PBRMaterial,
+    wallHeight: number,
+    backdropWidth: number,
+    backdropZ: number
+  ): void {
+    const scene = this.scene;
+    const steel = new BABYLON.PBRMaterial("shaftSteelMat", scene);
+    steel.albedoColor = new BABYLON.Color3(0.07, 0.075, 0.09);
+    steel.metallic = 0.75;
+    steel.roughness = 0.58;
+    steel.albedoTexture = panelMaterial.albedoTexture;
+    steel.bumpTexture = panelMaterial.bumpTexture;
+    if (steel.bumpTexture) steel.bumpTexture.level = 0.6;
+
+    const darkSteel = new BABYLON.PBRMaterial("shaftDarkSteelMat", scene);
+    darkSteel.albedoColor = new BABYLON.Color3(0.03, 0.032, 0.04);
+    darkSteel.metallic = 0.7;
+    darkSteel.roughness = 0.55;
+
+    const rubber = new BABYLON.PBRMaterial("shaftCableMat", scene);
+    rubber.albedoColor = new BABYLON.Color3(0.012, 0.012, 0.015);
+    rubber.metallic = 0.0;
+    rubber.roughness = 0.62;
+
+    const lampMat = new BABYLON.PBRMaterial("shaftLampMat", scene);
+    lampMat.albedoColor = new BABYLON.Color3(0.1, 0.04, 0.0);
+    lampMat.emissiveColor = new BABYLON.Color3(2.6, 0.95, 0.12);
+    lampMat.metallic = 0;
+    lampMat.roughness = 0.3;
+
+    const lampHaloMat = new BABYLON.StandardMaterial("shaftLampHaloMat", scene);
+    lampHaloMat.disableLighting = true;
+    lampHaloMat.emissiveColor = new BABYLON.Color3(1.0, 0.42, 0.06);
+    lampHaloMat.alpha = 0.22;
+    lampHaloMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+    lampHaloMat.disableDepthWrite = true;
+    lampHaloMat.opacityTexture = makeRadialTexture(scene);
+
+    const span = backdropWidth * 0.98;
+    const girderZ = backdropZ - 0.55;
+
+    // I-beam: web + two flanges, merged into one mesh so each girder is one draw.
+    const web = BABYLON.MeshBuilder.CreateBox("g_web", { width: span, height: 0.9, depth: 0.12 }, scene);
+    const flangeTop = BABYLON.MeshBuilder.CreateBox("g_ft", { width: span, height: 0.1, depth: 0.7 }, scene);
+    flangeTop.position.y = 0.45;
+    const flangeBottom = flangeTop.clone("g_fb");
+    flangeBottom.position.y = -0.45;
+    const girderBase = BABYLON.Mesh.MergeMeshes([web, flangeTop, flangeBottom], true, true)!;
+    girderBase.name = "girderBase";
+    girderBase.material = steel;
+    girderBase.receiveShadows = true;
+    girderBase.isVisible = false;
+
+    const lampBase = BABYLON.MeshBuilder.CreateBox("lampBase", { width: 0.42, height: 0.22, depth: 0.22 }, scene);
+    lampBase.material = lampMat;
+    lampBase.isVisible = false;
+
+    const haloBase = BABYLON.MeshBuilder.CreatePlane("lampHaloBase", { size: 2.6 }, scene);
+    haloBase.material = lampHaloMat;
+    haloBase.isVisible = false;
+    haloBase.isPickable = false;
+
+    const boltBase = BABYLON.MeshBuilder.CreateCylinder(
+      "boltBase",
+      { height: 0.08, diameter: 0.16, tessellation: 8 },
+      scene
+    );
+    boltBase.rotation.x = Math.PI / 2;
+    boltBase.bakeCurrentTransformIntoVertices();
+    boltBase.material = darkSteel;
+    boltBase.isVisible = false;
+
+    const girderCount = 9;
+    const spacing = wallHeight / girderCount;
+    for (let i = 0; i < girderCount; i++) {
+      const y = (i - girderCount / 2) * spacing + wallHeight * 0.1 + 3.3;
+      const g = girderBase.createInstance(`girder_${i}`);
+      g.position.set(0, y, girderZ);
+      g.metadata = { type: "scrolling_girder", index: i, initialY: y };
+
+      // Bolt rows along the web.
+      for (let b = -6; b <= 6; b++) {
+        if (b === 0) continue;
+        const bolt = boltBase.createInstance(`girder_bolt_${i}_${b}`);
+        bolt.position.set(b * (span / 14), y, girderZ - 0.1);
+        bolt.metadata = { type: "scrolling_girder_bolt", index: i, initialY: y };
+      }
+
+      // Caution lamps under alternating ends of each girder.
+      const side = i % 2 === 0 ? -1 : 1;
+      const lx = side * span * (0.28 + 0.12 * Math.abs(Math.sin(i * 1.7)));
+      const lamp = lampBase.createInstance(`girder_lamp_${i}`);
+      lamp.position.set(lx, y - 0.62, girderZ - 0.2);
+      lamp.metadata = { type: "scrolling_lamp", index: i, initialY: y - 0.62 };
+      const halo = haloBase.createInstance(`girder_lamp_halo_${i}`);
+      halo.position.set(lx, y - 0.7, girderZ - 0.45);
+      halo.metadata = { type: "scrolling_lamp_halo", index: i, initialY: y - 0.7 };
+    }
+
+    // Guide rails: continuous T-section steel near each wall, with brackets that scroll.
+    const railX = ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH - 1.35;
+    for (const sx of [-1, 1]) {
+      const rail = BABYLON.MeshBuilder.CreateBox(
+        `guideRail_${sx}`,
+        { width: 0.22, height: wallHeight, depth: 0.5 },
+        scene
+      );
+      rail.position.set(sx * railX, wallHeight * 0.1, backdropZ - 0.45);
+      rail.material = steel;
+      rail.receiveShadows = true;
+      rail.metadata = { type: "camera_locked", initialY: wallHeight * 0.1 };
+      const railFace = BABYLON.MeshBuilder.CreateBox(
+        `guideRailFace_${sx}`,
+        { width: 0.6, height: wallHeight, depth: 0.08 },
+        scene
+      );
+      railFace.position.set(sx * railX, wallHeight * 0.1, backdropZ - 0.72);
+      railFace.material = darkSteel;
+      railFace.metadata = { type: "camera_locked", initialY: wallHeight * 0.1 };
+    }
+    const bracketBase = BABYLON.MeshBuilder.CreateBox("bracketBase", { width: 1.1, height: 0.35, depth: 0.55 }, scene);
+    bracketBase.material = darkSteel;
+    bracketBase.isVisible = false;
+    const bracketCount = 28;
+    for (let i = 0; i < bracketCount; i++) {
+      const y = (i - bracketCount / 2) * (wallHeight / bracketCount) + wallHeight * 0.1;
+      for (const sx of [-1, 1]) {
+        const br = bracketBase.createInstance(`railBracket_${i}_${sx}`);
+        br.position.set(sx * railX, y, backdropZ - 0.5);
+        br.metadata = { type: "scrolling_bracket", index: i, initialY: y };
+      }
+    }
+
+    // Cable runs: a bundle on the left, a single heavy cable on the right.
+    const cables = [
+      { x: -9.6, d: 0.16 },
+      { x: -9.15, d: 0.11 },
+      { x: -8.8, d: 0.13 },
+      { x: 10.4, d: 0.22 }
+    ];
+    cables.forEach((c, i) => {
+      const cable = BABYLON.MeshBuilder.CreateCylinder(
+        `shaftCable_${i}`,
+        { height: wallHeight, diameter: c.d, tessellation: 10 },
+        scene
+      );
+      cable.position.set(c.x, wallHeight * 0.1, backdropZ - 0.35 - i * 0.04);
+      cable.material = rubber;
+      cable.receiveShadows = true;
+      cable.metadata = { type: "camera_locked", initialY: wallHeight * 0.1 };
+    });
+    const clampBase = BABYLON.MeshBuilder.CreateBox("cableClampBase", { width: 1.3, height: 0.18, depth: 0.3 }, scene);
+    clampBase.material = darkSteel;
+    clampBase.isVisible = false;
+    for (let i = 0; i < 18; i++) {
+      const y = (i - 9) * (wallHeight / 18) + wallHeight * 0.1 + 1.7;
+      const clamp = clampBase.createInstance(`cableClamp_${i}`);
+      clamp.position.set(-9.2, y, backdropZ - 0.38);
+      clamp.metadata = { type: "scrolling_clamp", index: i, initialY: y };
+    }
+  }
+}
+
+function tileTextures(
+  textures: { albedo: BABYLON.Texture; normal: BABYLON.Texture; orm: BABYLON.Texture },
+  uScale: number,
+  vScale: number
+): void {
+  for (const t of [textures.albedo, textures.normal, textures.orm]) {
+    t.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+    t.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+    t.uScale = uScale;
+    t.vScale = vScale;
+  }
+}
+
+function makeRadialTexture(scene: BABYLON.Scene): BABYLON.DynamicTexture {
+  const s = 64;
+  const tex = new BABYLON.DynamicTexture("radialFalloffTex", s, scene, true);
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+  const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0, "rgba(255,255,255,1)");
+  g.addColorStop(0.25, "rgba(255,255,255,0.5)");
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, s);
+  tex.update();
+  tex.hasAlpha = true;
+  tex.getAlphaFromRGB = false;
+  return tex;
 }
 
 
@@ -21012,85 +21354,122 @@ import * as BABYLON from "@babylonjs/core";
 import { VISUAL_JUICE_CONFIG } from "../../core/engine/ArenaConfig";
 
 export class FaunaVisualFactory {
-  public static buildHealthBug(
-    id: number,
+  /**
+   * Materials shared by every bug of a kind, one set per scene. Bugs never
+   * mutate their materials (fades use mesh.visibility), so pooled bugs can
+   * share them and spawning compiles nothing new.
+   */
+  private static sharedMaterials = new WeakMap<BABYLON.Scene, Map<string, BABYLON.Material>>();
+
+  private static shared<T extends BABYLON.Material>(
     scene: BABYLON.Scene,
-    variant: "NORMAL" | "SPIKED_TOP" | "SPIKED_RIGHT" | "SPIKED_BOTTOM" | "SPIKED_LEFT"
-  ): BABYLON.TransformNode {
+    key: string,
+    create: () => T
+  ): T {
+    let byKey = this.sharedMaterials.get(scene);
+    if (!byKey) {
+      byKey = new Map();
+      this.sharedMaterials.set(scene, byKey);
+      scene.onDisposeObservable.addOnce(() => this.sharedMaterials.delete(scene));
+    }
+    let mat = byKey.get(key) as T | undefined;
+    if (!mat) {
+      mat = create();
+      byKey.set(key, mat);
+    }
+    return mat;
+  }
+
+  /**
+   * Builds one health bug that can wear every variant. Spikes are laid out
+   * for SPIKED_TOP; other variants rotate the spike ring and the core.
+   */
+  public static buildHealthBug(id: number, scene: BABYLON.Scene): HealthBugVisual {
     const root = new BABYLON.TransformNode(`health_bug_root_${id}`, scene);
+
+    const glassMat = this.shared(scene, "hb_glass", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_glass_mat", scene);
+      m.metallic = 0.0;
+      m.roughness = 0.04;
+      m.alpha = 0.28;
+      m.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+      m.albedoColor = new BABYLON.Color3(0.85, 0.95, 1.0);
+      m.clearCoat.isEnabled = true;
+      m.clearCoat.intensity = 1.0;
+      m.clearCoat.roughness = 0.02;
+      // Fresnel-driven opacity: edges read as glass, centre stays clear.
+      m.subSurface.isRefractionEnabled = false;
+      m.indexOfRefraction = 1.45;
+      return m;
+    });
+
+    const greenColor = new BABYLON.Color3(0.0, 1.0, 0.05);
+    const spikeColor = VISUAL_JUICE_CONFIG.WALL_BUG_COLORS.SPIKE_RED;
+
+    const coreNormalMat = this.shared(scene, "hb_core_normal", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_core_normal", scene);
+      m.roughness = 0.15;
+      m.metallic = 0.02;
+      m.albedoColor = greenColor.clone();
+      m.emissiveColor = greenColor.scale(1.5);
+      return m;
+    });
+
+    const coreSpikedMat = this.shared(scene, "hb_core_spiked", () => {
+      const res = 128;
+      const tex = new BABYLON.DynamicTexture("health_bug_core_split", res, scene, true);
+      const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+      ctx.fillStyle = `rgb(${Math.floor(spikeColor.r * 255)}, ${Math.floor(spikeColor.g * 255)}, ${Math.floor(spikeColor.b * 255)})`;
+      ctx.fillRect(0, 0, res, res / 2);
+      ctx.fillStyle = "rgb(0, 255, 13)";
+      ctx.fillRect(0, res / 2, res, res / 2);
+      tex.update();
+      const m = new BABYLON.PBRMaterial("health_bug_core_spiked", scene);
+      m.roughness = 0.15;
+      m.metallic = 0.02;
+      m.albedoTexture = tex;
+      m.emissiveTexture = tex;
+      m.emissiveColor = new BABYLON.Color3(1, 1, 1);
+      return m;
+    });
+
+    const metalMat = this.shared(scene, "hb_metal", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_metal_mat", scene);
+      m.metallic = 0.95;
+      m.roughness = 0.18;
+      m.albedoColor = new BABYLON.Color3(0.5, 0.53, 0.58);
+      return m;
+    });
+
+    const spikeMat = this.shared(scene, "hb_spike", () => {
+      const m = new BABYLON.PBRMaterial("health_bug_spike_mat", scene);
+      m.albedoColor = new BABYLON.Color3(0.02, 0.0, 0.0);
+      m.emissiveColor = new BABYLON.Color3(spikeColor.r, spikeColor.g, spikeColor.b);
+      m.metallic = 0.0;
+      m.roughness = 0.6;
+      return m;
+    });
 
     const glass = BABYLON.MeshBuilder.CreateSphere(
       `health_bug_glass_${id}`,
-      { diameter: 4.0, segments: 16 },
+      { diameter: 4.0, segments: 20 },
       scene
     );
-
-    const glassMat = new BABYLON.PBRMaterial(`health_bug_glass_mat_${id}`, scene);
-    glassMat.metallic = 0.1;
-    glassMat.roughness = 0.05;
-    glassMat.alpha = 0.32;
-    glassMat.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
-    glassMat.albedoColor = new BABYLON.Color3(0.9, 0.95, 1.0);
-    glassMat.clearCoat.isEnabled = true;
-    glassMat.clearCoat.intensity = 1.0;
-    glassMat.clearCoat.roughness = 0.02;
     glass.material = glassMat;
     glass.parent = root;
 
     const core = BABYLON.MeshBuilder.CreateSphere(
       `health_bug_core_${id}`,
-      { diameter: 2.5, segments: 12 },
+      { diameter: 2.5, segments: 16 },
       scene
     );
+    core.material = coreNormalMat;
     core.parent = root;
+    core.rotationQuaternion = BABYLON.Quaternion.Identity();
 
-    const coreMat = new BABYLON.PBRMaterial(`health_bug_core_mat_${id}`, scene);
-    coreMat.roughness = 0.15;
-    coreMat.metallic = 0.02;
-
-    const spikeColor = VISUAL_JUICE_CONFIG.WALL_BUG_COLORS.SPIKE_RED;
-    const greenColor = { r: 0.0, g: 1.0, b: 0.05 };
-
-    const redStyle = `rgb(${Math.floor(spikeColor.r * 255)}, ${Math.floor(spikeColor.g * 255)}, ${Math.floor(spikeColor.b * 255)})`;
-    const greenStyle = `rgb(${Math.floor(greenColor.r * 255)}, ${Math.floor(greenColor.g * 255)}, ${Math.floor(greenColor.b * 255)})`;
-
-    if (variant === "NORMAL") {
-      coreMat.albedoColor = new BABYLON.Color3(greenColor.r, greenColor.g, greenColor.b);
-      coreMat.emissiveColor = new BABYLON.Color3(
-        greenColor.r * 1.5,
-        greenColor.g * 1.5,
-        greenColor.b * 1.5
-      );
-    } else {
-      const res = 128;
-      const dynTex = new BABYLON.DynamicTexture(`health_bug_core_tex_${id}`, res, scene, true);
-      const ctx = dynTex.getContext() as unknown as CanvasRenderingContext2D;
-
-      ctx.fillStyle = redStyle;
-      ctx.fillRect(0, 0, res, res / 2);
-      ctx.fillStyle = greenStyle;
-      ctx.fillRect(0, res / 2, res, res / 2);
-      dynTex.update();
-
-      coreMat.albedoTexture = dynTex;
-      coreMat.emissiveTexture = dynTex;
-      coreMat.emissiveColor = new BABYLON.Color3(1.0, 1.0, 1.0);
-
-      if (variant === "SPIKED_TOP") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, Math.PI);
-      } else if (variant === "SPIKED_BOTTOM") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, 0);
-      } else if (variant === "SPIKED_LEFT") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, -Math.PI / 2);
-      } else if (variant === "SPIKED_RIGHT") {
-        core.rotationQuaternion = BABYLON.Quaternion.RotationAxis(BABYLON.Axis.Z, Math.PI / 2);
-      }
-    }
-    core.material = coreMat;
-
-    const rotorRoot = new BABYLON.TransformNode(`health_bug_rotors_${id}`, scene);
-    rotorRoot.parent = root;
-    rotorRoot.position.set(0, 2.2, 0);
+    const rotors = new BABYLON.TransformNode(`health_bug_rotors_${id}`, scene);
+    rotors.parent = root;
+    rotors.position.set(0, 2.2, 0);
 
     const stem = BABYLON.MeshBuilder.CreateCylinder(
       `rotor_stem_${id}`,
@@ -21098,13 +21477,8 @@ export class FaunaVisualFactory {
       scene
     );
     stem.position.set(0, -0.25, 0);
-
-    const metalMat = new BABYLON.PBRMaterial(`health_bug_metal_mat_${id}`, scene);
-    metalMat.metallic = 0.95;
-    metalMat.roughness = 0.15;
-    metalMat.albedoColor = new BABYLON.Color3(0.5, 0.53, 0.58);
     stem.material = metalMat;
-    stem.parent = rotorRoot;
+    stem.parent = rotors;
 
     const blade1 = BABYLON.MeshBuilder.CreateBox(
       `blade1_${id}`,
@@ -21112,7 +21486,7 @@ export class FaunaVisualFactory {
       scene
     );
     blade1.material = metalMat;
-    blade1.parent = rotorRoot;
+    blade1.parent = rotors;
 
     const blade2 = BABYLON.MeshBuilder.CreateBox(
       `blade2_${id}`,
@@ -21120,49 +21494,45 @@ export class FaunaVisualFactory {
       scene
     );
     blade2.material = metalMat;
-    blade2.parent = rotorRoot;
+    blade2.parent = rotors;
 
-    if (variant !== "NORMAL") {
-      const spikeMat = new BABYLON.PBRMaterial(`health_bug_spike_mat_${id}`, scene);
-      spikeMat.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-      spikeMat.emissiveColor = new BABYLON.Color3(spikeColor.r, spikeColor.g, spikeColor.b);
-      spikeMat.metallic = 0.0;
-      spikeMat.roughness = 1.0;
-
-      const spikeContainer = new BABYLON.TransformNode(`spikes_container_${id}`, scene);
-      spikeContainer.parent = root;
-
-      const spikeCount = 11;
-      for (let s = 0; s < spikeCount; s++) {
-        const theta = -Math.PI / 2 + (s / (spikeCount - 1)) * Math.PI;
-
-        const spike = BABYLON.MeshBuilder.CreateCylinder(
-          `spike_${id}_${s}`,
-          { height: 1.8, diameterTop: 0.0, diameterBottom: 0.75, tessellation: 6 },
-          scene
-        );
-        spike.material = spikeMat;
-        spike.parent = spikeContainer;
-
-        const baseDist = 2.1;
-
-        if (variant === "SPIKED_TOP") {
-          spike.position.set(Math.sin(theta) * baseDist, Math.cos(theta) * baseDist, 0);
-          spike.rotation.z = -theta;
-        } else if (variant === "SPIKED_BOTTOM") {
-          spike.position.set(Math.sin(theta) * baseDist, -Math.cos(theta) * baseDist, 0);
-          spike.rotation.z = Math.PI + theta;
-        } else if (variant === "SPIKED_LEFT") {
-          spike.position.set(-Math.cos(theta) * baseDist, Math.sin(theta) * baseDist, 0);
-          spike.rotation.z = Math.PI / 2 - theta;
-        } else if (variant === "SPIKED_RIGHT") {
-          spike.position.set(Math.cos(theta) * baseDist, Math.sin(theta) * baseDist, 0);
-          spike.rotation.z = -Math.PI / 2 + theta;
-        }
-      }
+    const spikes = new BABYLON.TransformNode(`spikes_container_${id}`, scene);
+    spikes.parent = root;
+    const spikeCount = 11;
+    const baseDist = 2.1;
+    const spikeProto = BABYLON.MeshBuilder.CreateCylinder(
+      `spike_${id}_0`,
+      { height: 1.8, diameterTop: 0.0, diameterBottom: 0.75, tessellation: 6 },
+      scene
+    );
+    spikeProto.material = spikeMat;
+    for (let s = 0; s < spikeCount; s++) {
+      const theta = -Math.PI / 2 + (s / (spikeCount - 1)) * Math.PI;
+      const spike = s === 0 ? spikeProto : spikeProto.clone(`spike_${id}_${s}`);
+      spike.parent = spikes;
+      spike.position.set(Math.sin(theta) * baseDist, Math.cos(theta) * baseDist, 0);
+      spike.rotation.z = -theta;
     }
 
-    return root;
+    const visual: HealthBugVisual = {
+      root,
+      rotors,
+      setVariant: (variant) => {
+        if (variant === "NORMAL") {
+          core.material = coreNormalMat;
+          core.rotationQuaternion!.set(0, 0, 0, 1);
+          spikes.setEnabled(false);
+          return;
+        }
+        core.material = coreSpikedMat;
+        spikes.setEnabled(true);
+        const coreAngle = HEALTH_BUG_CORE_ANGLE[variant];
+        BABYLON.Quaternion.RotationAxisToRef(BABYLON.Axis.Z, coreAngle, core.rotationQuaternion!);
+        spikes.rotation.z = HEALTH_BUG_SPIKE_ANGLE[variant];
+      }
+    };
+    visual.setVariant("NORMAL");
+    return visual;
   }
 
   public static buildWallBug(
@@ -21402,131 +21772,122 @@ export class FaunaVisualFactory {
     return bugRoot;
   }
 
-  public static buildSpikeBug(
-    id: number,
-    scene: BABYLON.Scene,
-    spikedSide: "LEFT" | "RIGHT"
-  ): BABYLON.TransformNode {
-    const bugRoot = new BABYLON.TransformNode(`spike_bug_root_${id}`, scene);
+  /**
+   * Builds a spike bug with spikes on its RIGHT side. A LEFT bug is the same
+   * model mirrored through `body.scaling.x = -1` (see setSide), so one pooled
+   * bug serves both walls.
+   */
+  public static buildSpikeBug(id: number, scene: BABYLON.Scene): SpikeBugVisual {
+    const root = new BABYLON.TransformNode(`spike_bug_root_${id}`, scene);
+    const body = new BABYLON.TransformNode(`spike_bug_body_${id}`, scene);
+    body.parent = root;
 
-    const carapaceMat = new BABYLON.PBRMaterial(`spikeBugCarapace_${id}`, scene);
-    carapaceMat.metallic = 0.95;
-    carapaceMat.roughness = 0.15;
-    carapaceMat.albedoColor = new BABYLON.Color3(0.05, 0.05, 0.07);
-
-    const eyeMat = new BABYLON.StandardMaterial(`spikeBugEyes_${id}`, scene);
-    eyeMat.emissiveColor = new BABYLON.Color3(0.0, 0.95, 0.25);
-    eyeMat.disableLighting = true;
-
-    const stripeMat = new BABYLON.PBRMaterial(`spikeBugStripeMat_${id}`, scene);
-    stripeMat.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-    stripeMat.emissiveColor = new BABYLON.Color3(0.95, 0.12, 0.12);
-    stripeMat.metallic = 0.0;
-    stripeMat.roughness = 1.0;
+    const carapaceMat = this.shared(scene, "sb_carapace", () => {
+      const m = new BABYLON.PBRMaterial("spikeBugCarapace", scene);
+      m.metallic = 0.9;
+      m.roughness = 0.22;
+      m.albedoColor = new BABYLON.Color3(0.05, 0.05, 0.07);
+      m.clearCoat.isEnabled = true;
+      m.clearCoat.intensity = 0.6;
+      m.clearCoat.roughness = 0.08;
+      return m;
+    });
+    const eyeMat = this.shared(scene, "sb_eye", () => {
+      const m = new BABYLON.StandardMaterial("spikeBugEyes", scene);
+      m.emissiveColor = new BABYLON.Color3(0.0, 0.95, 0.25);
+      m.disableLighting = true;
+      return m;
+    });
+    const stripeMat = this.shared(scene, "sb_stripe", () => {
+      const m = new BABYLON.PBRMaterial("spikeBugStripeMat", scene);
+      m.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
+      m.emissiveColor = new BABYLON.Color3(0.95, 0.12, 0.12);
+      m.metallic = 0.0;
+      m.roughness = 1.0;
+      return m;
+    });
+    const spikeMat = this.shared(scene, "sb_spike", () => {
+      const m = new BABYLON.PBRMaterial("spikeBugSpikeMat", scene);
+      m.albedoColor = new BABYLON.Color3(0.02, 0.0, 0.0);
+      m.emissiveColor = new BABYLON.Color3(0.95, 0.05, 0.05);
+      m.metallic = 0.0;
+      m.roughness = 0.6;
+      return m;
+    });
 
     const bodyHeight = 5.5;
     const bodyRadius = 0.52;
     const capsule = BABYLON.MeshBuilder.CreateCapsule(
       `spike_bug_capsule_${id}`,
-      { height: bodyHeight, radius: bodyRadius, subdivisions: 2 },
+      { height: bodyHeight, radius: bodyRadius, subdivisions: 2, tessellation: 20 },
       scene
     );
     capsule.material = carapaceMat;
-    capsule.parent = bugRoot;
+    capsule.parent = body;
 
     for (let i = 0; i < 4; i++) {
       const ring = BABYLON.MeshBuilder.CreateTorus(
         `ring_${id}_${i}`,
-        { diameter: bodyRadius * 2 + 0.1, thickness: 0.1, tessellation: 10 },
+        { diameter: bodyRadius * 2 + 0.1, thickness: 0.1, tessellation: 16 },
         scene
       );
       ring.position.y = -1.8 + i * 1.2;
       ring.rotation.x = Math.PI / 2;
       ring.material = stripeMat;
-      ring.parent = bugRoot;
+      ring.parent = body;
     }
 
-    const eyeL = BABYLON.MeshBuilder.CreateSphere(`eyeL_${id}`, { diameter: 0.18 }, scene);
-    eyeL.position.set(-0.25, 2.3, -0.38);
-    eyeL.material = eyeMat;
-    eyeL.parent = bugRoot;
+    for (const ex of [-0.25, 0.25]) {
+      const eye = BABYLON.MeshBuilder.CreateSphere(`eye_${id}_${ex}`, { diameter: 0.18 }, scene);
+      eye.position.set(ex, 2.3, -0.38);
+      eye.material = eyeMat;
+      eye.parent = body;
+    }
 
-    const eyeR = BABYLON.MeshBuilder.CreateSphere(`eyeR_${id}`, { diameter: 0.18 }, scene);
-    eyeR.position.set(0.25, 2.3, -0.38);
-    eyeR.material = eyeMat;
-    eyeR.parent = bugRoot;
-
-    const spikeContainer = new BABYLON.TransformNode("spikes", scene);
-    spikeContainer.parent = bugRoot;
-
+    const spikes = new BABYLON.TransformNode(`spikes_${id}`, scene);
+    spikes.parent = body;
     const spikeCount = 8;
     const spikeSpacing = bodyHeight / spikeCount;
-    const spikeMat = new BABYLON.PBRMaterial(`spikeBugSpikeMat_${id}`, scene);
-    spikeMat.albedoColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-    spikeMat.emissiveColor = new BABYLON.Color3(0.95, 0.05, 0.05);
-    spikeMat.metallic = 0.0;
-    spikeMat.roughness = 1.0;
-
     for (let s = 0; s < spikeCount; s++) {
-      const spikeY = -2.0 + s * spikeSpacing * 0.85;
       const spike = BABYLON.MeshBuilder.CreateCylinder(
         `spike_${id}_${s}`,
-        {
-          height: 1.2,
-          diameterTop: 0.0,
-          diameterBottom: 0.35,
-          tessellation: 6
-        },
+        { height: 1.2, diameterTop: 0.0, diameterBottom: 0.35, tessellation: 6 },
         scene
       );
       spike.material = spikeMat;
-      spike.parent = spikeContainer;
-
-      if (spikedSide === "RIGHT") {
-        spike.position.set(0.85, spikeY, 0);
-        spike.rotation.z = -Math.PI / 2;
-      } else {
-        spike.position.set(-0.85, spikeY, 0);
-        spike.rotation.z = Math.PI / 2;
-      }
+      spike.parent = spikes;
+      spike.position.set(0.85, -2.0 + s * spikeSpacing * 0.85, 0);
+      spike.rotation.z = -Math.PI / 2;
     }
-
     const headSpike = BABYLON.MeshBuilder.CreateCylinder(
       `head_spike_${id}`,
-      {
-        height: 1.3,
-        diameterTop: 0.0,
-        diameterBottom: 0.48,
-        tessellation: 6
-      },
+      { height: 1.3, diameterTop: 0.0, diameterBottom: 0.48, tessellation: 6 },
       scene
     );
     headSpike.material = spikeMat;
     headSpike.position.set(0, 2.75, 0);
-    headSpike.parent = spikeContainer;
+    headSpike.parent = spikes;
 
-    const legSideSign = spikedSide === "RIGHT" ? -1 : 1;
-
+    const legJoints: BABYLON.TransformNode[] = [];
     for (let leg = 0; leg < 4; leg++) {
-      const legY = -1.6 + leg * 1.1;
-
       const joint = new BABYLON.TransformNode(`leg_joint_${id}_${leg}`, scene);
-      joint.position.set(legSideSign * 0.45, legY, 0);
-      joint.parent = bugRoot;
+      joint.position.set(-0.45, -1.6 + leg * 1.1, 0);
+      joint.parent = body;
+      legJoints.push(joint);
 
       const coxa = BABYLON.MeshBuilder.CreateCylinder(
         `coxa_${id}_${leg}`,
         { height: 0.65, diameterTop: 0.1, diameterBottom: 0.08, tessellation: 6 },
         scene
       );
-      coxa.position.set(legSideSign * 0.3, 0, 0);
-      coxa.rotation.z = (legSideSign * Math.PI) / 2;
+      coxa.position.set(-0.3, 0, 0);
+      coxa.rotation.z = -Math.PI / 2;
       coxa.material = carapaceMat;
       coxa.parent = joint;
 
       const tibiaJoint = new BABYLON.TransformNode(`tibia_joint_${id}_${leg}`, scene);
-      tibiaJoint.position.set(legSideSign * 0.6, 0, 0);
-      tibiaJoint.rotation.z = (legSideSign * Math.PI) / 4;
+      tibiaJoint.position.set(-0.6, 0, 0);
+      tibiaJoint.rotation.z = -Math.PI / 4;
       tibiaJoint.parent = joint;
 
       const tibia = BABYLON.MeshBuilder.CreateCylinder(
@@ -21548,9 +21909,51 @@ export class FaunaVisualFactory {
       foot.parent = tibiaJoint;
     }
 
-    return bugRoot;
+    return {
+      root,
+      spikes,
+      legJoints,
+      setSide: (side) => {
+        body.scaling.x = side === "RIGHT" ? 1 : -1;
+      }
+    };
   }
+}
 
+export type HealthBugVariant =
+  | "NORMAL"
+  | "SPIKED_TOP"
+  | "SPIKED_RIGHT"
+  | "SPIKED_BOTTOM"
+  | "SPIKED_LEFT";
+
+type SpikedVariant = Exclude<HealthBugVariant, "NORMAL">;
+
+const HEALTH_BUG_CORE_ANGLE: Record<SpikedVariant, number> = {
+  SPIKED_TOP: Math.PI,
+  SPIKED_BOTTOM: 0,
+  SPIKED_LEFT: -Math.PI / 2,
+  SPIKED_RIGHT: Math.PI / 2
+};
+
+const HEALTH_BUG_SPIKE_ANGLE: Record<SpikedVariant, number> = {
+  SPIKED_TOP: 0,
+  SPIKED_BOTTOM: Math.PI,
+  SPIKED_LEFT: Math.PI / 2,
+  SPIKED_RIGHT: -Math.PI / 2
+};
+
+export interface HealthBugVisual {
+  root: BABYLON.TransformNode;
+  rotors: BABYLON.TransformNode;
+  setVariant(variant: HealthBugVariant): void;
+}
+
+export interface SpikeBugVisual {
+  root: BABYLON.TransformNode;
+  spikes: BABYLON.TransformNode;
+  legJoints: BABYLON.TransformNode[];
+  setSide(side: "LEFT" | "RIGHT"): void;
 }
 
 
@@ -21651,15 +22054,24 @@ export async function decoratePlayerSilkVisual(
 
   const textureGen = new ProceduralTextureGenerator();
 
+  // Silk is a dielectric fibre: its look is a soft sheen plus long, stretched
+  // highlights running along the threads (anisotropic specular).
   const silkMat = new BABYLON.PBRMaterial("playerSilkMat", scene);
-  silkMat.metallic = 0.92;
-  silkMat.roughness = 0.08;
-  silkMat.albedoColor = new BABYLON.Color3(0.95, 0.95, 1.0);
+  // Scalars are 1: the ORM texture carries the real metal/roughness values.
+  silkMat.metallic = 1.0;
+  silkMat.roughness = 1.0;
+  silkMat.albedoColor = new BABYLON.Color3(0.92, 0.92, 1.0);
+  silkMat.anisotropy.isEnabled = true;
+  silkMat.anisotropy.intensity = 0.85;
+  silkMat.anisotropy.direction = new BABYLON.Vector2(0, 1);
 
   const bandMat = new BABYLON.PBRMaterial("playerBandMat", scene);
-  bandMat.metallic = 0.95;
-  bandMat.roughness = 0.06;
+  bandMat.metallic = 1.0;
+  bandMat.roughness = 1.0;
   bandMat.albedoColor = new BABYLON.Color3(1.0, 1.0, 1.0);
+  bandMat.anisotropy.isEnabled = true;
+  bandMat.anisotropy.intensity = 0.9;
+  bandMat.anisotropy.direction = new BABYLON.Vector2(1, 0);
 
   await Promise.all([
     applyProceduralTextures(textureGen, "silkFiber", scene, silkMat, {
@@ -21667,25 +22079,25 @@ export async function decoratePlayerSilkVisual(
       noiseScale: 40.0,
       bumpStrength: 3.2,
       baseColor: new BABYLON.Color3(0.95, 0.95, 1.0),
-      roughnessMin: 0.05,
-      roughnessMax: 0.12,
-      metallic: 0.92
+      roughnessMin: 0.32,
+      roughnessMax: 0.5,
+      metallic: 0.04
     }),
     applyProceduralTextures(textureGen, "silkBand", scene, bandMat, {
       resolution: 256,
       noiseScale: 30.0,
       bumpStrength: 2.8,
       baseColor: new BABYLON.Color3(1.0, 1.0, 1.0),
-      roughnessMin: 0.04,
-      roughnessMax: 0.1,
-      metallic: 0.95
+      roughnessMin: 0.2,
+      roughnessMax: 0.32,
+      metallic: 0.08
     })
   ]);
 
   silkMat.sheen.isEnabled = true;
-  silkMat.sheen.intensity = 0.95;
-  silkMat.sheen.roughness = 0.05;
-  silkMat.sheen.color = new BABYLON.Color3(1.0, 1.0, 1.0);
+  silkMat.sheen.intensity = 0.8;
+  silkMat.sheen.roughness = 0.35;
+  silkMat.sheen.color = new BABYLON.Color3(0.9, 0.85, 1.0);
   silkMat.emissiveColor = new BABYLON.Color3(0.1, 0.0, 0.2);
   silkMat.enableSpecularAntiAliasing = true;
   silkMat.forceIrradianceInFragment = true;
@@ -21854,15 +22266,31 @@ function createWeaverMaterial(
   options?: { shear?: boolean; gradient?: boolean; noise?: boolean }
 ): CustomPBRMaterial {
   const mat = new BABYLON.PBRMaterial(name, scene) as CustomPBRMaterial;
-  mat.albedoColor = color;
-  mat.metallic = metallic;
-  mat.roughness = roughness;
+  // Chitin, not chrome: a dark dielectric base under a glossy lacquer with a
+  // thin-film interference layer, like a beetle shell. A near-black mirror
+  // (the old 0.98 metallic / 0.06 roughness) reflects only the dark shaft
+  // and reads as a silhouette. The arguments are kept as the "chrome" end of
+  // the blend so the original tuning still steers the result.
+  mat.albedoColor = color.scale(1.9);
+  // Scalars are 1: the procedural ORM texture carries metal/roughness
+  // (see the CHITIN ranges below); these args only seed the fallback.
+  void metallic;
+  void roughness;
+  mat.metallic = 1.0;
+  mat.roughness = 1.0;
 
   if (enableClearCoat) {
     mat.clearCoat.isEnabled = true;
-    mat.clearCoat.intensity = 0.95;
-    mat.clearCoat.roughness = 0.02;
+    mat.clearCoat.intensity = 1.0;
+    mat.clearCoat.roughness = 0.05;
+    mat.clearCoat.indexOfRefraction = 1.6;
   }
+
+  mat.iridescence.isEnabled = true;
+  mat.iridescence.intensity = enableClearCoat ? 0.85 : 0.55;
+  mat.iridescence.indexOfRefraction = 1.35;
+  mat.iridescence.minimumThickness = 260;
+  mat.iridescence.maximumThickness = 620;
 
   mat.enableSpecularAntiAliasing = true;
   mat.forceIrradianceInFragment = true;
@@ -21979,9 +22407,9 @@ export async function decorateWeaverVisual(
       noiseScale: 18.0,
       bumpStrength: 1.65,
       baseColor: imperialPurple,
-      roughnessMin: 0.05,
-      roughnessMax: 0.15,
-      metallic: 0.98,
+      roughnessMin: 0.26,
+      roughnessMax: 0.48,
+      metallic: 0.3,
       ridgeStrength: 0.13,
       ridgeScale: 0.54,
       ridgeDirectionX: 0.25,
@@ -21993,9 +22421,9 @@ export async function decorateWeaverVisual(
       noiseScale: 16.0,
       bumpStrength: 1.85,
       baseColor: new BABYLON.Color3(imperialPurple.r * 1.6, imperialPurple.g, imperialPurple.b * 1.6),
-      roughnessMin: 0.05,
-      roughnessMax: 0.15,
-      metallic: 0.95,
+      roughnessMin: 0.22,
+      roughnessMax: 0.42,
+      metallic: 0.3,
       ridgeStrength: 0.18,
       ridgeScale: 0.48,
       ridgeDirectionX: 0.12,
@@ -22007,9 +22435,9 @@ export async function decorateWeaverVisual(
       noiseScale: 26.0,
       bumpStrength: 1.55,
       baseColor: new BABYLON.Color3(0.06, 0.0, 0.1),
-      roughnessMin: 0.03,
-      roughnessMax: 0.12,
-      metallic: 0.98,
+      roughnessMin: 0.3,
+      roughnessMax: 0.55,
+      metallic: 0.35,
       ridgeStrength: 0.22,
       ridgeScale: 1.15,
       ridgeDirectionX: 0.08,
@@ -22021,9 +22449,9 @@ export async function decorateWeaverVisual(
       noiseScale: 18.0,
       bumpStrength: 1.65,
       baseColor: imperialPurple,
-      roughnessMin: 0.05,
-      roughnessMax: 0.15,
-      metallic: 0.98,
+      roughnessMin: 0.26,
+      roughnessMax: 0.48,
+      metallic: 0.3,
       ridgeStrength: 0.13,
       ridgeScale: 0.54,
       ridgeDirectionX: 0.25,
@@ -22280,13 +22708,178 @@ export async function decorateWeaverVisual(
 
 
 
+● ./src/visual/scene/AtmosphereLayer.ts
+────────────────────────────────────────────────────
+import * as BABYLON from "@babylonjs/core";
+import { QualityTier } from "./QualityTier";
+
+/**
+ * Air in the shaft: soft light shafts falling from the hatch above and dust
+ * motes drifting through them. Both are cheap additive sprites that follow
+ * the camera, so they never run out as the shaft scrolls.
+ */
+export class AtmosphereLayer {
+  public readonly meshes: BABYLON.Mesh[] = [];
+  private shafts: { mesh: BABYLON.Mesh; phase: number; baseAlpha: number; baseX: number }[] = [];
+  private dust: BABYLON.ParticleSystem | null = null;
+  private dustEmitter: BABYLON.TransformNode;
+  private time = 0;
+  private textures: BABYLON.Texture[] = [];
+  private materials: BABYLON.Material[] = [];
+
+  constructor(private scene: BABYLON.Scene, tier: QualityTier) {
+    this.dustEmitter = new BABYLON.TransformNode("dustEmitter", scene);
+    this.buildShafts();
+    if (tier.dustParticles > 0) this.buildDust(tier.dustParticles);
+  }
+
+  /** A vertical beam texture: bright core fading to the sides and the bottom. */
+  private makeBeamTexture(): BABYLON.DynamicTexture {
+    const w = 64;
+    const h = 256;
+    const tex = new BABYLON.DynamicTexture("shaftBeamTex", { width: w, height: h }, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const img = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+      const v = y / (h - 1); // 0 top .. 1 bottom
+      const fallOff = Math.pow(1 - v, 1.6);
+      for (let x = 0; x < w; x++) {
+        const u = (x / (w - 1)) * 2 - 1;
+        const across = Math.exp(-u * u * 4.5);
+        const a = across * fallOff;
+        const i = (y * w + x) * 4;
+        img.data[i] = 255;
+        img.data[i + 1] = 255;
+        img.data[i + 2] = 255;
+        img.data[i + 3] = Math.round(a * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update();
+    tex.hasAlpha = true;
+    tex.wrapU = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    this.textures.push(tex);
+    return tex;
+  }
+
+  private makeMoteTexture(): BABYLON.DynamicTexture {
+    const s = 32;
+    const tex = new BABYLON.DynamicTexture("dustMoteTex", s, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(0.35, "rgba(255,255,255,0.45)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+    tex.update();
+    tex.hasAlpha = true;
+    this.textures.push(tex);
+    return tex;
+  }
+
+  private buildShafts(): void {
+    const tex = this.makeBeamTexture();
+    const beams = [
+      { x: -7.5, w: 5.5, tilt: 0.16, color: new BABYLON.Color3(0.55, 0.5, 0.75), alpha: 0.16 },
+      { x: 1.5, w: 8.0, tilt: 0.1, color: new BABYLON.Color3(0.7, 0.62, 0.85), alpha: 0.12 },
+      { x: 8.5, w: 4.0, tilt: 0.2, color: new BABYLON.Color3(0.45, 0.65, 0.9), alpha: 0.14 }
+    ];
+    beams.forEach((b, i) => {
+      const mesh = BABYLON.MeshBuilder.CreatePlane(`lightShaft_${i}`, { width: b.w, height: 70 }, this.scene);
+      const mat = new BABYLON.StandardMaterial(`lightShaftMat_${i}`, this.scene);
+      mat.disableLighting = true;
+      mat.emissiveColor = b.color;
+      mat.diffuseTexture = tex;
+      mat.opacityTexture = tex;
+      mat.useAlphaFromDiffuseTexture = true;
+      mat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+      mat.alpha = b.alpha;
+      mat.backFaceCulling = false;
+      mat.disableDepthWrite = true;
+      mat.fogEnabled = false;
+      mesh.material = mat;
+      mesh.rotation.z = b.tilt;
+      mesh.position.set(b.x, 0, 1.4);
+      mesh.isPickable = false;
+      mesh.receiveShadows = false;
+      mesh.renderingGroupId = 0;
+      this.materials.push(mat);
+      this.meshes.push(mesh);
+      this.shafts.push({ mesh, phase: i * 2.1, baseAlpha: b.alpha, baseX: b.x });
+    });
+  }
+
+  private buildDust(count: number): void {
+    const ps = new BABYLON.ParticleSystem("dustMotes", count, this.scene);
+    ps.particleTexture = this.makeMoteTexture();
+    ps.emitter = this.dustEmitter as unknown as BABYLON.AbstractMesh;
+    const box = new BABYLON.BoxParticleEmitter();
+    box.minEmitBox = new BABYLON.Vector3(-14, -26, -6);
+    box.maxEmitBox = new BABYLON.Vector3(14, 26, 1.5);
+    box.direction1 = new BABYLON.Vector3(-0.25, 0.4, -0.1);
+    box.direction2 = new BABYLON.Vector3(0.25, 1.0, 0.1);
+    ps.particleEmitterType = box;
+    ps.color1 = new BABYLON.Color4(0.75, 0.7, 1.0, 0.55);
+    ps.color2 = new BABYLON.Color4(0.55, 0.85, 1.0, 0.35);
+    ps.colorDead = new BABYLON.Color4(0.3, 0.2, 0.5, 0.0);
+    ps.minSize = 0.05;
+    ps.maxSize = 0.17;
+    ps.minLifeTime = 6;
+    ps.maxLifeTime = 11;
+    ps.emitRate = count / 8;
+    ps.minEmitPower = 0.15;
+    ps.maxEmitPower = 0.55;
+    ps.updateSpeed = 1 / 60;
+    ps.blendMode = BABYLON.ParticleSystem.BLENDMODE_ADD;
+    ps.isLocal = false;
+    ps.preWarmCycles = 120;
+    ps.preWarmStepOffset = 4;
+    // Slow drifting turbulence.
+    ps.addVelocityGradient(0, 1.0);
+    ps.addVelocityGradient(1, 0.4);
+    ps.start();
+    this.dust = ps;
+  }
+
+  public update(camera: BABYLON.Nullable<BABYLON.Camera>, dt: number): void {
+    this.time += dt;
+    const camY = camera ? camera.position.y : 14;
+    this.dustEmitter.position.set(0, camY, 0);
+    for (const s of this.shafts) {
+      s.mesh.position.y = camY + 6;
+      // Breathing beams: slow intensity and drift so the light feels alive.
+      const breathe = 0.75 + 0.25 * Math.sin(this.time * 0.45 + s.phase);
+      (s.mesh.material as BABYLON.StandardMaterial).alpha = s.baseAlpha * breathe;
+      s.mesh.position.x = s.baseX + Math.sin(this.time * 0.12 + s.phase) * 0.6;
+    }
+  }
+
+  public dispose(): void {
+    this.dust?.dispose();
+    for (const m of this.meshes) m.dispose();
+    for (const m of this.materials) m.dispose();
+    for (const t of this.textures) t.dispose();
+    this.dustEmitter.dispose();
+  }
+}
+
+
+
 ● ./src/visual/scene/ProceduralTextureGenerator.ts
 ────────────────────────────────────────────────────
 import * as BABYLON from "@babylonjs/core";
 import { IProceduralTextureGenerator, ProceduralTextureConfig } from "../../core/utils/EngineUtils";
 
+interface TextureWorkerResponse {
+  name: string;
+  albedoBuffer: ArrayBuffer;
+  normalBuffer: ArrayBuffer;
+  ormBuffer: ArrayBuffer;
+}
+
 export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
-  private p = new Uint8Array(256);
   private static textureCache = new Map<
     string,
     {
@@ -22304,51 +22897,6 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
       orm: BABYLON.DynamicTexture;
     }>
   >();
-
-  constructor() {
-    const permutation = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) {
-      permutation[i] = i;
-    }
-    for (let i = 255; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [permutation[i], permutation[j]] = [permutation[j], permutation[i]];
-    }
-    for (let i = 0; i < 256; i++) {
-      this.p[i] = permutation[i];
-    }
-  }
-
-  private noise(x: number, y: number): number {
-    const X = Math.floor(x) & 255;
-    const Y = Math.floor(y) & 255;
-
-    const xf = x - Math.floor(x);
-    const yf = y - Math.floor(y);
-
-    const u = xf * xf * (3.0 - 2.0 * xf);
-    const v = yf * yf * (3.0 - 2.0 * yf);
-
-    const aa = this.p[(this.p[X] + Y) & 255];
-    const ab = this.p[(this.p[(X + 1) & 255] + Y) & 255];
-    const ba = this.p[(this.p[X] + ((Y + 1) & 255)) & 255];
-    const bb = this.p[(this.p[(X + 1) & 255] + ((Y + 1) & 255)) & 255];
-
-    const val = (1 - v) * ((1 - u) * aa + u * ab) + v * ((1 - u) * ba + u * bb);
-    return val / 255;
-  }
-
-  public fbm(x: number, y: number, octaves: number = 4): number {
-    let value = 0;
-    let amplitude = 0.5;
-    let frequency = 1.0;
-    for (let i = 0; i < octaves; i++) {
-      value += amplitude * this.noise(x * frequency, y * frequency);
-      frequency *= 2.0;
-      amplitude *= 0.5;
-    }
-    return value;
-  }
 
   public async generatePBRTextures(
     name: string,
@@ -22375,7 +22923,7 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
     return pending;
   }
 
-  private async executeGeneration(
+  private executeGeneration(
     name: string,
     scene: BABYLON.Scene,
     config: ProceduralTextureConfig,
@@ -22385,126 +22933,80 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
     normal: BABYLON.DynamicTexture;
     orm: BABYLON.DynamicTexture;
   }> {
-    const res = config.resolution;
-    const albedoTex = new BABYLON.DynamicTexture(`${name}_albedo`, res, scene, true);
-    const normalTex = new BABYLON.DynamicTexture(`${name}_normal`, res, scene, true);
-    const ormTex = new BABYLON.DynamicTexture(`${name}_orm`, res, scene, true);
+    return new Promise((resolve, reject) => {
+      const res = config.resolution;
+      const albedoTex = new BABYLON.DynamicTexture(`${name}_albedo`, res, scene, true);
+      const normalTex = new BABYLON.DynamicTexture(`${name}_normal`, res, scene, true);
+      const ormTex = new BABYLON.DynamicTexture(`${name}_orm`, res, scene, true);
 
-    const albedoCtx = albedoTex.getContext() as unknown as CanvasRenderingContext2D | null;
-    const normalCtx = normalTex.getContext() as unknown as CanvasRenderingContext2D | null;
-    const ormCtx = ormTex.getContext() as unknown as CanvasRenderingContext2D | null;
+      const worker = new Worker(new URL("./ProceduralTextureWorker.ts", import.meta.url), {
+        type: "module"
+      });
 
-    if (!albedoCtx || !normalCtx || !ormCtx) {
-      console.warn(`ProceduralTextureGenerator: 2D Canvas context unavailable for ${name}. Skipping custom map rendering.`);
-      return { albedo: albedoTex, normal: normalTex, orm: ormTex };
-    }
+      worker.onmessage = (e: MessageEvent<TextureWorkerResponse>) => {
+        const data = e.data;
+        if (data.name === name) {
+          const albedoCtx = albedoTex.getContext() as unknown as CanvasRenderingContext2D | null;
+          const normalCtx = normalTex.getContext() as unknown as CanvasRenderingContext2D | null;
+          const ormCtx = ormTex.getContext() as unknown as CanvasRenderingContext2D | null;
 
-    const albedoImg = albedoCtx.createImageData(res, res);
-    const normalImg = normalCtx.createImageData(res, res);
-    const ormImg = ormCtx.createImageData(res, res);
+          if (albedoCtx && normalCtx && ormCtx) {
+            const albedoImg = albedoCtx.createImageData(res, res);
+            const normalImg = normalCtx.createImageData(res, res);
+            const ormImg = ormCtx.createImageData(res, res);
 
-    const heightMap = new Float32Array(res * res);
-    for (let y = 0; y < res; y++) {
-      if (y % 32 === 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        if (onProgress) onProgress((y / res) * 0.45);
-      }
-      for (let x = 0; x < res; x++) {
-        const nx = (x / res) * config.noiseScale;
-        const ny = (y / res) * config.noiseScale;
-        const warp = this.fbm(nx * 0.33 + 11.7, ny * 0.33 - 5.2, 3);
-        const lowNoise = this.fbm(nx, ny, 4);
-        const fineNoise = this.fbm(nx * 2.6 + 19.1, ny * 2.6 - 3.4, 3);
-        const ridgeScale = config.ridgeScale ?? 0;
+            albedoImg.data.set(new Uint8ClampedArray(data.albedoBuffer));
+            normalImg.data.set(new Uint8ClampedArray(data.normalBuffer));
+            ormImg.data.set(new Uint8ClampedArray(data.ormBuffer));
 
-        let ridge = 0.0;
-        if (ridgeScale > 0) {
-          const dirX = config.ridgeDirectionX ?? 0.25;
-          const dirY = config.ridgeDirectionY ?? 1.0;
-          const len = Math.sqrt(dirX * dirX + dirY * dirY) || 1.0;
-          const ridgeCoord = (nx * dirX + ny * dirY) / len;
-          ridge = 1.0 - Math.abs(Math.sin((ridgeCoord * ridgeScale + warp * 1.8) * Math.PI));
+            albedoCtx.putImageData(albedoImg, 0, 0);
+            normalCtx.putImageData(normalImg, 0, 0);
+            ormCtx.putImageData(ormImg, 0, 0);
+
+            albedoTex.update();
+            normalTex.update();
+            ormTex.update();
+          }
+
+          const textures = { albedo: albedoTex, normal: normalTex, orm: ormTex };
+          ProceduralTextureGenerator.textureCache.set(name, textures);
+          ProceduralTextureGenerator.promiseCache.delete(name);
+
+          if (onProgress) onProgress(1.0);
+          worker.terminate();
+          resolve(textures);
         }
+      };
 
-        const ridgeStrength = config.ridgeStrength ?? 0;
-        const height = lowNoise * 0.72 + fineNoise * 0.18 + ridge * ridgeStrength;
-        heightMap[y * res + x] = Math.min(1.0, Math.max(0.0, height));
-      }
-    }
+      worker.onerror = (err) => {
+        worker.terminate();
+        reject(err);
+      };
 
-    for (let y = 0; y < res; y++) {
-      if (y % 32 === 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        if (onProgress) onProgress(0.45 + (y / res) * 0.55);
-      }
-      for (let x = 0; x < res; x++) {
-        const idx = (y * res + x) * 4;
-        const h = heightMap[y * res + x];
+      const payload = {
+        name,
+        resolution: config.resolution,
+        noiseScale: config.noiseScale,
+        spaceScale: 1.0,
+        bumpStrength: config.bumpStrength,
+        baseColor: {
+          r: config.baseColor.r,
+          g: config.baseColor.g,
+          b: config.baseColor.b
+        },
+        roughnessMin: config.roughnessMin,
+        roughnessMax: config.roughnessMax,
+        metallic: config.metallic,
+        ridgeStrength: config.ridgeStrength,
+        ridgeScale: config.ridgeScale,
+        ridgeDirectionX: config.ridgeDirectionX,
+        ridgeDirectionY: config.ridgeDirectionY,
+        colorVariation: config.colorVariation
+      };
 
-        const xm = (x - 1 + res) % res;
-        const xp = (x + 1) % res;
-        const ym = (y - 1 + res) % res;
-        const yp = (y + 1) % res;
-
-        const hTL = heightMap[ym * res + xm];
-        const hTR = heightMap[ym * res + xp];
-        const hBL = heightMap[yp * res + xm];
-        const hBR = heightMap[yp * res + xp];
-
-        const dx = (hTR + hBR - (hTL + hBL)) * config.bumpStrength * 0.5;
-        const dy = (hBL + hBR - (hTL + hTR)) * config.bumpStrength * 0.5;
-        const dz = 1.0;
-
-        const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        const nxVal = dx / len;
-        const nyVal = dy / len;
-        const nzVal = dz / len;
-
-        normalImg.data[idx] = Math.floor((nxVal + 1.0) * 0.5 * 255);
-        normalImg.data[idx + 1] = Math.floor((nyVal + 1.0) * 0.5 * 255);
-        normalImg.data[idx + 2] = Math.floor((nzVal + 1.0) * 0.5 * 255);
-        normalImg.data[idx + 3] = 255;
-
-        const variation = config.colorVariation ?? 0.12;
-        const pore = this.fbm(
-          (x / res) * config.noiseScale * 4.5 + 3.1,
-          (y / res) * config.noiseScale * 4.5,
-          2
-        );
-        const tint = 0.86 + h * variation + (pore - 0.5) * variation * 0.35;
-        albedoImg.data[idx] = Math.min(255, Math.max(0, config.baseColor.r * 255 * tint));
-        albedoImg.data[idx + 1] = Math.min(255, Math.max(0, config.baseColor.g * 255 * tint));
-        albedoImg.data[idx + 2] = Math.min(255, Math.max(0, config.baseColor.b * 255 * tint));
-        albedoImg.data[idx + 3] = 255;
-
-        const ao = Math.floor((1.0 - (1.0 - h) * 0.3) * 255);
-        const roughness = Math.floor(
-          (config.roughnessMin + (1.0 - h) * (config.roughnessMax - config.roughnessMin)) * 255
-        );
-        const metallic = Math.floor(config.metallic * 255);
-
-        ormImg.data[idx] = ao;
-        ormImg.data[idx + 1] = roughness;
-        ormImg.data[idx + 2] = metallic;
-        ormImg.data[idx + 3] = 255;
-      }
-    }
-
-    albedoCtx.putImageData(albedoImg, 0, 0);
-    normalCtx.putImageData(normalImg, 0, 0);
-    ormCtx.putImageData(ormImg, 0, 0);
-
-    albedoTex.update();
-    normalTex.update();
-    ormTex.update();
-
-    const textures = { albedo: albedoTex, normal: normalTex, orm: ormTex };
-    
-    ProceduralTextureGenerator.textureCache.set(name, textures);
-    ProceduralTextureGenerator.promiseCache.delete(name);
-
-    if (onProgress) onProgress(1.0);
-    return textures;
+      if (onProgress) onProgress(0.1);
+      worker.postMessage(payload);
+    });
   }
 
   public static clearCache(): void {
@@ -22520,27 +23022,275 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
 
 
 
+● ./src/visual/scene/ProceduralTextureWorker.ts
+────────────────────────────────────────────────────
+const ctx: Worker = self as unknown as Worker;
+
+const p = new Uint8Array(256);
+const permutation = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+  permutation[i] = i;
+}
+for (let i = 255; i > 0; i--) {
+  const j = Math.floor(Math.random() * (i + 1));
+  const temp = permutation[i];
+  permutation[i] = permutation[j];
+  permutation[j] = temp;
+}
+for (let i = 0; i < 256; i++) {
+  p[i] = permutation[i];
+}
+
+function noise(x: number, y: number): number {
+  const X = Math.floor(x) & 255;
+  const Y = Math.floor(y) & 255;
+
+  const xf = x - Math.floor(x);
+  const yf = y - Math.floor(y);
+
+  const u = xf * xf * (3.0 - 2.0 * xf);
+  const v = yf * yf * (3.0 - 2.0 * yf);
+
+  const aa = p[(p[X] + Y) & 255];
+  const ab = p[(p[(X + 1) & 255] + Y) & 255];
+  const ba = p[(p[X] + ((Y + 1) & 255)) & 255];
+  const bb = p[(p[(X + 1) & 255] + ((Y + 1) & 255)) & 255];
+
+  const val = (1 - v) * ((1 - u) * aa + u * ab) + v * ((1 - u) * ba + u * bb);
+  return val / 255;
+}
+
+function fbm(x: number, y: number, octaves: number = 4): number {
+  let value = 0;
+  let amplitude = 0.5;
+  let frequency = 1.0;
+  for (let i = 0; i < octaves; i++) {
+    value += amplitude * noise(x * frequency, y * frequency);
+    frequency *= 2.0;
+    amplitude *= 0.5;
+  }
+  return value;
+}
+
+ctx.onmessage = (e: MessageEvent) => {
+  const config = e.data;
+  const res = config.resolution;
+
+  const albedoBuffer = new ArrayBuffer(res * res * 4);
+  const normalBuffer = new ArrayBuffer(res * res * 4);
+  const ormBuffer = new ArrayBuffer(res * res * 4);
+
+  const albedoData = new Uint8ClampedArray(albedoBuffer);
+  const normalData = new Uint8ClampedArray(normalBuffer);
+  const ormData = new Uint8ClampedArray(ormBuffer);
+
+  const heightMap = new Float32Array(res * res);
+
+  const ridgeScale = config.ridgeScale ?? 0;
+  const ridgeStrength = config.ridgeStrength ?? 0;
+  const noiseScale = config.noiseScale;
+  const bumpStrength = config.bumpStrength;
+  const baseColor = config.baseColor;
+  const roughnessMin = config.roughnessMin;
+  const roughnessMax = config.roughnessMax;
+  const metallic = config.metallic;
+  const colorVariation = config.colorVariation ?? 0.12;
+
+  for (let y = 0; y < res; y++) {
+    for (let x = 0; x < res; x++) {
+      const nx = (x / res) * noiseScale;
+      const ny = (y / res) * noiseScale;
+      const warp = fbm(nx * 0.33 + 11.7, ny * 0.33 - 5.2, 3);
+      const lowNoise = fbm(nx, ny, 4);
+      const fineNoise = fbm(nx * 2.6 + 19.1, ny * 2.6 - 3.4, 3);
+
+      let ridge = 0.0;
+      if (ridgeScale > 0) {
+        const dirX = config.ridgeDirectionX ?? 0.25;
+        const dirY = config.ridgeDirectionY ?? 1.0;
+        const len = Math.sqrt(dirX * dirX + dirY * dirY) || 1.0;
+        const ridgeCoord = (nx * dirX + ny * dirY) / len;
+        ridge = 1.0 - Math.abs(Math.sin((ridgeCoord * ridgeScale + warp * 1.8) * Math.PI));
+      }
+
+      const height = lowNoise * 0.72 + fineNoise * 0.18 + ridge * ridgeStrength;
+      heightMap[y * res + x] = Math.min(1.0, Math.max(0.0, height));
+    }
+  }
+
+  for (let y = 0; y < res; y++) {
+    for (let x = 0; x < res; x++) {
+      const idx = (y * res + x) * 4;
+      const h = heightMap[y * res + x];
+
+      const xm = (x - 1 + res) % res;
+      const xp = (x + 1) % res;
+      const ym = (y - 1 + res) % res;
+      const yp = (y + 1) % res;
+
+      const hTL = heightMap[ym * res + xm];
+      const hTR = heightMap[ym * res + xp];
+      const hBL = heightMap[yp * res + xm];
+      const hBR = heightMap[yp * res + xp];
+
+      const dx = (hTR + hBR - (hTL + hBL)) * bumpStrength * 0.5;
+      const dy = (hBL + hBR - (hTL + hTR)) * bumpStrength * 0.5;
+      const dz = 1.0;
+
+      const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const nxVal = dx / len;
+      const nyVal = dy / len;
+      const nzVal = dz / len;
+
+      normalData[idx] = Math.floor((nxVal + 1.0) * 0.5 * 255);
+      normalData[idx + 1] = Math.floor((nyVal + 1.0) * 0.5 * 255);
+      normalData[idx + 2] = Math.floor((nzVal + 1.0) * 0.5 * 255);
+      normalData[idx + 3] = 255;
+
+      const pore = fbm((x / res) * noiseScale * 4.5 + 3.1, (y / res) * noiseScale * 4.5, 2);
+      const tint = 0.86 + h * colorVariation + (pore - 0.5) * colorVariation * 0.35;
+      albedoData[idx] = Math.min(255, Math.max(0, baseColor.r * 255 * tint));
+      albedoData[idx + 1] = Math.min(255, Math.max(0, baseColor.g * 255 * tint));
+      albedoData[idx + 2] = Math.min(255, Math.max(0, baseColor.b * 255 * tint));
+      albedoData[idx + 3] = 255;
+
+      const ao = Math.floor((1.0 - (1.0 - h) * 0.3) * 255);
+      const roughness = Math.floor(
+        (roughnessMin + (1.0 - h) * (roughnessMax - roughnessMin)) * 255
+      );
+      const metallicVal = Math.floor(metallic * 255);
+
+      ormData[idx] = ao;
+      ormData[idx + 1] = roughness;
+      ormData[idx + 2] = metallicVal;
+      ormData[idx + 3] = 255;
+    }
+  }
+
+  ctx.postMessage(
+    {
+      name: config.name,
+      albedoBuffer,
+      normalBuffer,
+      ormBuffer
+    },
+    [albedoBuffer, normalBuffer, ormBuffer]
+  );
+};
+
+
+
+● ./src/visual/scene/QualityTier.ts
+────────────────────────────────────────────────────
+/**
+ * One decision, made once, about how much GPU work the device can take.
+ * Everything optional in the renderer reads from here so phones and
+ * integrated GPUs stay smooth while desktops get the full look.
+ */
+export interface QualityTier {
+  name: "high" | "low";
+  msaaSamples: number;
+  shadows: boolean;
+  softShadows: boolean;
+  shadowMapSize: number;
+  ssao: boolean;
+  godRays: boolean;
+  glowRatio: number;
+  dustParticles: number;
+  hardwareScaling: number;
+  reducedMotion: boolean;
+}
+
+let cached: QualityTier | null = null;
+
+export function getQualityTier(): QualityTier {
+  if (cached) return cached;
+
+  const hasWindow = typeof window !== "undefined";
+  const touch = hasWindow && navigator.maxTouchPoints > 0;
+  const narrow = hasWindow && window.innerWidth < 768;
+  const lowCores = hasWindow && (navigator.hardwareConcurrency ?? 8) <= 4;
+  const reducedMotion =
+    hasWindow && !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const forced = hasWindow ? new URLSearchParams(window.location.search).get("quality") : null;
+
+  const low = forced === "low" || (forced !== "high" && (touch || narrow || lowCores));
+
+  cached = low
+    ? {
+        name: "low",
+        msaaSamples: 1,
+        shadows: true,
+        softShadows: false,
+        shadowMapSize: 1024,
+        ssao: false,
+        godRays: false,
+        glowRatio: 0.25,
+        dustParticles: 60,
+        hardwareScaling: hasWindow && window.devicePixelRatio > 1.5 ? 1.5 : 1,
+        reducedMotion
+      }
+    : {
+        name: "high",
+        msaaSamples: 4,
+        shadows: true,
+        softShadows: true,
+        shadowMapSize: 2048,
+        ssao: true,
+        godRays: true,
+        glowRatio: 0.5,
+        dustParticles: 220,
+        hardwareScaling: 1,
+        reducedMotion
+      };
+  return cached;
+}
+
+
+
 ● ./src/visual/scene/RenderSystem.ts
 ────────────────────────────────────────────────────
 import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
 import { ArenaGeometry } from "../mesh/ArenaGeometry";
-import { POST_PROCESSING_PRESETS } from "../../core/engine/ArenaConfig";
+import { POST_PROCESSING_PRESETS, LIGHTING_RIG } from "../../core/engine/ArenaConfig";
 import { VisualRegistry } from "./VisualRegistry";
 import { IEventBroker } from "../../contracts/ICore";
 import { GameEvent } from "../../core/events/GameEvents";
 import { SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { ProceduralTextureGenerator } from "./ProceduralTextureGenerator";
+import { createStudioEnvironment } from "../lighting/EnvironmentStudio";
+import { AtmosphereLayer } from "./AtmosphereLayer";
+import { getQualityTier } from "./QualityTier";
 import * as BABYLON from "@babylonjs/core";
 
+/**
+ * Owns the Babylon engine, scene, camera and the post-processing stack.
+ *
+ * Stack, in order: SSAO (high tier) -> HDR scene -> glow layer for emissive
+ * parts -> bloom -> ACES tonemap with a cinematic colour grade -> chromatic
+ * aberration, grain and vignette driven by gameplay (damage, tension, flings).
+ */
 export class RenderSystem implements ISystem {
   readonly phase = SystemPhase.PostRender;
-  readonly initPhase = InitPhase.UI; // Deferred compile pass after all assets are fully spawned
+  // After the world is spawned, so the arena and shader compile see every mesh.
+  readonly initPhase = InitPhase.UI;
+
   private engine: BABYLON.Engine | null = null;
   private scene: BABYLON.Scene | null = null;
   private canvas: HTMLCanvasElement;
   private pipeline: BABYLON.DefaultRenderingPipeline | null = null;
+  private ssao: BABYLON.SSAO2RenderingPipeline | null = null;
+  private glow: BABYLON.GlowLayer | null = null;
+  private atmosphere: AtmosphereLayer | null = null;
   private _tracker = new SubscriptionTracker();
+
+  // Gameplay-driven grading targets, eased every frame.
+  private aberration = 0;
+  private damagePulse = 0;
+  private tension = 0;
+  private launchKick = 0;
+  private time = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -22548,39 +23298,47 @@ export class RenderSystem implements ISystem {
     private broker: IEventBroker
   ) {
     this.canvas = canvas;
-    this.engine = new BABYLON.Engine(this.canvas, true, {
-      preserveDrawingBuffer: true,
-      stencil: true
-    });
+    const tier = getQualityTier();
+    this.engine = new BABYLON.Engine(
+      this.canvas,
+      tier.msaaSamples > 1,
+      {
+        preserveDrawingBuffer: false,
+        stencil: true,
+        powerPreference: "high-performance",
+        antialias: tier.msaaSamples > 1
+      },
+      true
+    );
+    this.engine.setHardwareScalingLevel(tier.hardwareScaling);
     this.scene = new BABYLON.Scene(this.engine);
-    this.scene.clearColor = new BABYLON.Color4(0.015, 0.005, 0.025, 1.0);
+    this.scene.clearColor = new BABYLON.Color4(0.012, 0.005, 0.022, 1.0);
+    this.scene.ambientColor = new BABYLON.Color3(0, 0, 0);
+    // Nothing is picked with the pointer; skip the per-move raycasts.
+    this.scene.skipPointerMovePicking = true;
 
-    // Bind early so getScene() is alive right from InitPhase.Bootstrap
-    this.visualRegistry.setSceneAndShadows(this.scene, null);
+    // Every material must see the whole light rig. Babylon defaults to 4 and
+    // silently ignores the rest, so set it the moment a material exists.
+    this.scene.onNewMaterialAddedObservable.add((material) => {
+      const lit = material as BABYLON.Material & { maxSimultaneousLights?: number };
+      if (typeof lit.maxSimultaneousLights === "number") {
+        lit.maxSimultaneousLights = LIGHTING_RIG.MAX_LIGHTS;
+      }
+    });
+
+    // Bind early so getScene() is alive from InitPhase.Bootstrap.
+    this.visualRegistry.setScene(this.scene);
   }
 
   public async init(): Promise<void> {
-    this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-      status: "Loading environment textures and lights..."
-    });
-
-    const engineAny = this.engine as unknown as { _gl: WebGLRenderingContext | null };
-    const gl = engineAny ? engineAny._gl : null;
-    if (gl) {
-      const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
-      if (debugInfo) {
-        const renderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) as string | null;
-        if (renderer && (renderer.toLowerCase().includes("llvmpipe") || renderer.toLowerCase().includes("swiftshader"))) {
-          console.warn("Software rendering detected:", renderer);
-          this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-            status: "PERFORMANCE ALERT: This game is running with slow CPU rendering (no GPU acceleration) and will experience severe lag. To fix this, enable 'Hardware Acceleration' in your browser settings, or try switching to another browser (like Chrome) or a different device."
-          });
-          await new Promise<void>((resolve) => setTimeout(resolve, 6000));
-        }
-      }
-    }
-
+    const scene = this.scene!;
+    const tier = getQualityTier();
     const preset = POST_PROCESSING_PRESETS;
+
+    this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+      status: "Lighting the shaft..."
+    });
+    await this.warnIfSoftwareRendering();
 
     const camera = new BABYLON.FreeCamera(
       "renderCamera",
@@ -22589,7 +23347,7 @@ export class RenderSystem implements ISystem {
         preset.CAMERA.DEFAULT_POS.y,
         preset.CAMERA.DEFAULT_POS.z
       ),
-      this.scene!
+      scene
     );
     camera.setTarget(
       new BABYLON.Vector3(
@@ -22599,227 +23357,237 @@ export class RenderSystem implements ISystem {
       )
     );
     camera.fovMode = BABYLON.Camera.FOVMODE_HORIZONTAL_FIXED;
+    // Tight near/far planes give the depth buffer (and SSAO) real precision.
+    camera.minZ = 4;
+    camera.maxZ = 140;
+    scene.activeCamera = camera;
 
-    const envTexture = BABYLON.CubeTexture.CreateFromPrefilteredData(
-      "https://assets.babylonjs.com/environments/environmentSpecular.env",
-      this.scene!
-    );
-    this.scene!.environmentTexture = envTexture;
-    this.scene!.environmentIntensity = 1.45;
+    const env = await createStudioEnvironment(scene, tier.name === "high" ? 256 : 128);
+    if (env) {
+      scene.environmentTexture = env;
+      scene.environmentIntensity = LIGHTING_RIG.ENVIRONMENT_INTENSITY;
+    }
 
-    const ambientLight = new BABYLON.HemisphericLight(
-      "ambientLight",
-      new BABYLON.Vector3(0, 1, 0),
-      this.scene!
-    );
-    ambientLight.intensity = 0.08;
+    const pipeline = new BABYLON.DefaultRenderingPipeline("defaultPipeline", true, scene, [camera]);
+    pipeline.samples = tier.msaaSamples;
+    pipeline.fxaaEnabled = tier.msaaSamples <= 1;
 
-    const dirLight = new BABYLON.DirectionalLight(
-      "dirLight",
-      new BABYLON.Vector3(-0.35, -0.75, 0.55),
-      this.scene!
-    );
-    dirLight.intensity = 1.65;
-    dirLight.diffuse = new BABYLON.Color3(1.0, 1.0, 1.0);
-
-    const dirFillLight = new BABYLON.DirectionalLight(
-      "dirFillLight",
-      new BABYLON.Vector3(0.35, -0.75, 0.55),
-      this.scene!
-    );
-    dirFillLight.intensity = 1.35;
-    dirFillLight.diffuse = new BABYLON.Color3(1.0, 1.0, 1.0);
-    dirFillLight.setEnabled(true);
-
-    const pointLightsConfigs = [
-      {
-        name: "leftPointLight",
-        pos: new BABYLON.Vector3(-13.5, 14.0, -1.0),
-        intensity: 1.45,
-        range: 34.0,
-        diffuse: new BABYLON.Color3(0.87, 0.99, 0.0)
-      },
-      {
-        name: "rightPointLight",
-        pos: new BABYLON.Vector3(13.5, 14.0, -1.0),
-        intensity: 1.45,
-        range: 34.0,
-        diffuse: new BABYLON.Color3(1.0, 1.0, 1.0)
-      }
-    ];
-
-    pointLightsConfigs.forEach((cfg) => {
-      const pl = new BABYLON.PointLight(cfg.name, cfg.pos, this.scene!);
-      pl.intensity = cfg.intensity;
-      pl.range = cfg.range;
-      pl.diffuse = cfg.diffuse;
-      pl.setEnabled(true);
-    });
-
-    const lowerBackLight = new BABYLON.SpotLight(
-      "shaftLowerBackUplight",
-      new BABYLON.Vector3(0.0, -8.5, -7.5),
-      new BABYLON.Vector3(0.0, 1.0, 0.55),
-      Math.PI * 0.42,
-      2.8,
-      this.scene!
-    );
-    lowerBackLight.intensity = 3.8;
-    lowerBackLight.range = 58.0;
-    lowerBackLight.diffuse = new BABYLON.Color3(0.1, 0.0, 0.25);
-
-    const uplightConfigs = [
-      { name: "leftShaftUplight", pos: new BABYLON.Vector3(-10.5, -9.0, -4.2) },
-      { name: "rightShaftUplight", pos: new BABYLON.Vector3(10.5, -9.0, -4.2) }
-    ];
-
-    uplightConfigs.forEach((cfg) => {
-      const uplight = new BABYLON.PointLight(cfg.name, cfg.pos, this.scene!);
-      uplight.intensity = 1.95;
-      uplight.range = 32.0;
-      uplight.diffuse = new BABYLON.Color3(1.0, 1.0, 1.0);
-    });
-
-    const pipeline = new BABYLON.DefaultRenderingPipeline("defaultPipeline", true, this.scene!, [
-      camera
-    ]);
-    pipeline.samples = preset.RENDERER.SAMPLES;
-    pipeline.fxaaEnabled = true;
     pipeline.bloomEnabled = true;
-    pipeline.bloomThreshold = preset.RENDERER.BLOOM_THRESHOLD;
-    pipeline.bloomWeight = preset.RENDERER.BLOOM_WEIGHT;
-    pipeline.bloomKernel = preset.RENDERER.BLOOM_KERNEL;
+    pipeline.bloomThreshold = 0.82;
+    pipeline.bloomWeight = 0.42;
+    pipeline.bloomKernel = 64;
+    pipeline.bloomScale = 0.5;
 
     pipeline.imageProcessingEnabled = true;
-    pipeline.imageProcessing.vignetteEnabled = true;
-    pipeline.imageProcessing.vignetteWeight = preset.RENDERER.VIGNETTE_WEIGHT;
-    pipeline.imageProcessing.vignetteColor = new BABYLON.Color4(0.05, 0.0, 0.1, 1);
-    pipeline.imageProcessing.exposure = preset.RENDERER.EXPOSURE;
-    pipeline.imageProcessing.contrast = preset.RENDERER.CONTRAST;
+    const ip = pipeline.imageProcessing;
+    ip.toneMappingEnabled = true;
+    ip.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
+    ip.exposure = 1.22;
+    ip.contrast = 1.25;
+    ip.vignetteEnabled = true;
+    ip.vignetteWeight = 2.2;
+    ip.vignetteStretch = 0.25;
+    ip.vignetteColor = new BABYLON.Color4(0.03, 0.0, 0.07, 1);
+    ip.vignetteBlendMode = BABYLON.ImageProcessingConfiguration.VIGNETTEMODE_MULTIPLY;
+    ip.ditheringEnabled = true;
+    ip.ditheringIntensity = 1 / 255;
 
-    pipeline.imageProcessing.toneMappingEnabled = true;
-    pipeline.imageProcessing.toneMappingType =
-      BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
+    // Cinematic grade: cool violet shadows, warm highlights, rich midtones.
+    const curves = new BABYLON.ColorCurves();
+    curves.globalSaturation = 12;
+    curves.shadowsHue = 265;
+    curves.shadowsDensity = 35;
+    curves.shadowsSaturation = 40;
+    curves.shadowsExposure = -6;
+    curves.midtonesHue = 200;
+    curves.midtonesDensity = 8;
+    curves.highlightsHue = 35;
+    curves.highlightsDensity = 18;
+    curves.highlightsSaturation = 20;
+    ip.colorCurvesEnabled = true;
+    ip.colorCurves = curves;
 
     pipeline.chromaticAberrationEnabled = true;
     pipeline.chromaticAberration.aberrationAmount = 0.0;
-    pipeline.chromaticAberration.radialIntensity = 1.2;
+    pipeline.chromaticAberration.radialIntensity = 1.4;
+
+    pipeline.grainEnabled = true;
+    pipeline.grain.intensity = 7;
+    pipeline.grain.animated = true;
+
+    pipeline.sharpenEnabled = tier.name === "high";
+    pipeline.sharpen.edgeAmount = 0.18;
+    pipeline.sharpen.colorAmount = 1.0;
     this.pipeline = pipeline;
 
-    this.scene!.lights.forEach((light) => {
-      light.specular.set(0, 0, 0);
+    if (tier.ssao && BABYLON.SSAO2RenderingPipeline.IsSupported) {
+      const ssao = new BABYLON.SSAO2RenderingPipeline("ssao", scene, { ssaoRatio: 0.5, blurRatio: 1 }, [camera]);
+      ssao.radius = 1.6;
+      ssao.totalStrength = 1.1;
+      ssao.base = 0.08;
+      ssao.samples = 12;
+      ssao.maxZ = 140;
+      ssao.minZAspect = 0.4;
+      ssao.expensiveBlur = true;
+      this.ssao = ssao;
+    }
+
+    // Selective glow for emissive detail (eyes, spikes, ticks, tether, sparks).
+    const glow = new BABYLON.GlowLayer("emissiveGlow", scene, {
+      mainTextureRatio: tier.glowRatio,
+      blurKernelSize: tier.name === "high" ? 48 : 24
     });
-
-    const shadowGen = new BABYLON.ShadowGenerator(preset.RENDERER.SHADOW_MAP_SIZE, dirLight);
-    shadowGen.usePercentageCloserFiltering = true;
-    shadowGen.filteringQuality = BABYLON.ShadowGenerator.QUALITY_MEDIUM;
-    shadowGen.darkness = preset.RENDERER.SHADOW_DARKNESS;
-
-    // This automatically registers shadows to already-spawned entities (Player/Weaver)
-    this.visualRegistry.setSceneAndShadows(this.scene!, shadowGen);
+    glow.intensity = 0.85;
+    // Only small emissive accents glow. Large emissive surfaces (the Weaver's
+    // abdomen, health-bug cores, the cocoon) would bloom into flat blobs.
+    const glowNames = /^(leftTick|rightTick|spike|head_spike|spikeL|spikeR|eye|eyeL|eyeR|weaver_eye|foot|footL|footR|ring|stripL|stripR|hLineL|hLineR|heal_particle|girder_lamp|tether)/;
+    glow.customEmissiveColorSelector = (mesh, _subMesh, material, result) => {
+      const emissive = (material as BABYLON.Material & { emissiveColor?: BABYLON.Color3 }).emissiveColor;
+      if (emissive && glowNames.test(mesh.name)) {
+        result.set(emissive.r, emissive.g, emissive.b, 1);
+      } else {
+        result.set(0, 0, 0, 0);
+      }
+    };
+    this.glow = glow;
 
     this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
       status: "Building 3D arena geometry..."
     });
-
-    const arenaGeo = new ArenaGeometry(this.scene!);
+    const arenaGeo = new ArenaGeometry(scene);
     await arenaGeo.generateElevatorShaft();
+
+    this.atmosphere = new AtmosphereLayer(scene, tier);
+    // Atmosphere sprites are additive and self-lit; keep them out of the glow pass.
+    for (const m of this.atmosphere.meshes) glow.addExcludedMesh(m);
+
+    this.subscribe();
+    window.addEventListener("resize", this.handleResize);
+    this.handleResize();
+  }
+
+  /**
+   * Compiles every material against the final light rig and environment and
+   * pushes a few frames through the GPU, so the first seconds of play never
+   * stall on a shader compile.
+   */
+  public async warmUp(): Promise<void> {
+    const scene = this.scene;
+    const engine = this.engine;
+    if (!scene || !engine) return;
 
     this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
       status: "Compiling shaders (this may take a moment)..."
     });
 
-    const compilePromises: Promise<void>[] = [];
-    this.scene!.materials.forEach((material) => {
-      const activeMeshes = this.scene!.meshes.filter((m) => m.material === material);
-      activeMeshes.forEach((mesh) => {
-        if (typeof material.forceCompilationAsync === "function") {
-          const compilePromise = material.forceCompilationAsync(mesh);
-          const compileWithTimeout = Promise.race([
-            compilePromise,
-            new Promise<void>((resolve) => setTimeout(resolve, 4000))
-          ]);
-          compilePromises.push(compileWithTimeout);
-        }
-      });
-    });
-
-    if (compilePromises.length > 0) {
-      await Promise.all(compilePromises).catch((err) => {
-        console.warn("RenderSystem: Pre-compilation error:", err);
-      });
+    const compiles: Promise<void>[] = [];
+    for (const mesh of scene.meshes) {
+      const material = mesh.material;
+      if (!material || typeof material.forceCompilationAsync !== "function") continue;
+      compiles.push(
+        Promise.race([
+          material.forceCompilationAsync(mesh).catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, 4000))
+        ])
+      );
     }
+    await Promise.all(compiles);
 
     await Promise.race([
-      this.scene!.whenReadyAsync(),
-      new Promise<void>((_, reject) =>
-        setTimeout(() => reject(new Error("Shader compilation ready timeout")), 15000)
-      )
-    ]).catch((err) => {
-      console.warn("RenderSystem: Ready check timeout or error:", err);
-    });
+      scene.whenReadyAsync(),
+      new Promise<void>((resolve) => setTimeout(resolve, 15000))
+    ]).catch((err) => console.warn("RenderSystem: ready check failed:", err));
 
-    if (this.engine && this.scene) {
-      this.engine.beginFrame();
-      this.scene!.render();
-      this.engine.endFrame();
+    for (let i = 0; i < 3; i++) {
+      engine.beginFrame();
+      scene.render();
+      engine.endFrame();
     }
+  }
 
+  private subscribe(): void {
     this._tracker.add(
       this.broker.subscribe(GameEvent.PLAYER_DAMAGED, () => {
-        if (this.pipeline) {
-          this.pipeline.chromaticAberration.aberrationAmount = 45.0;
-        }
+        this.aberration = Math.max(this.aberration, 45);
+        this.damagePulse = 1;
       })
     );
     this._tracker.add(
       this.broker.subscribe(GameEvent.WEAVER_DAMAGED, () => {
-        if (this.pipeline) {
-          this.pipeline.chromaticAberration.aberrationAmount = 25.0;
-        }
+        this.aberration = Math.max(this.aberration, 25);
+      })
+    );
+    this._tracker.add(
+      this.broker.subscribe(GameEvent.TETHER_TENSION_CHANGE, ({ tension }) => {
+        this.tension = tension;
       })
     );
     this._tracker.add(
       this.broker.subscribe(GameEvent.PLAYER_STATE_CHANGE, (payload) => {
-        if (
-          payload.state === "LAUNCHING" &&
-          payload.launchPower !== undefined &&
-          payload.launchPower >= 0.72
-        ) {
-          if (this.pipeline) {
-            this.pipeline.chromaticAberration.aberrationAmount = 20.0 * payload.launchPower;
+        if (payload.state === "LAUNCHING" && payload.launchPower !== undefined) {
+          if (payload.launchPower >= 0.72) {
+            this.aberration = Math.max(this.aberration, 20 * payload.launchPower);
           }
+          this.launchKick = Math.max(this.launchKick, payload.launchPower);
         }
       })
     );
     this._tracker.add(
       this.broker.subscribe(GameEvent.GAME_RESET, () => {
-        if (this.pipeline) {
-          this.pipeline.chromaticAberration.aberrationAmount = 0.0;
-        }
+        this.aberration = 0;
+        this.damagePulse = 0;
+        this.launchKick = 0;
+        this.tension = 0;
       })
     );
-
-    window.addEventListener("resize", this.handleResize);
-
-    // Force aspect ratio and scaling update immediately on system initialization
-    this.handleResize();
   }
 
   public update(dt: number): void {
-    if (this.pipeline && this.pipeline.chromaticAberration.aberrationAmount > 0.0) {
-      this.pipeline.chromaticAberration.aberrationAmount -= dt * 110.0;
-      if (this.pipeline.chromaticAberration.aberrationAmount < 0.0) {
-        this.pipeline.chromaticAberration.aberrationAmount = 0.0;
-      }
-    }
+    this.time += dt;
+    this.aberration = Math.max(0, this.aberration - dt * 110);
+    this.damagePulse = Math.max(0, this.damagePulse - dt * 2.4);
+    this.launchKick = Math.max(0, this.launchKick - dt * 3.0);
   }
 
   public render(): void {
-    if (this.scene && this.engine) {
-      this.engine.beginFrame();
-      this.scene.render();
-      this.engine.endFrame();
+    const scene = this.scene;
+    const engine = this.engine;
+    if (!scene || !engine || !scene.activeCamera) return;
+
+    if (this.pipeline) {
+      const ip = this.pipeline.imageProcessing;
+      // Tension closes the frame in; a hit flashes it red-violet and desaturates.
+      const strain = Math.max(0, (this.tension - 0.427) / 0.573);
+      ip.vignetteWeight = 2.2 + strain * 1.6 + this.damagePulse * 2.5;
+      ip.vignetteColor.r = 0.03 + this.damagePulse * 0.35;
+      if (ip.colorCurves) {
+        ip.colorCurves.globalSaturation = 12 - this.damagePulse * 60 + strain * 10;
+      }
+      ip.exposure = 1.22 + this.launchKick * 0.18;
+      this.pipeline.chromaticAberration.aberrationAmount = this.aberration;
+    }
+    if (this.atmosphere) {
+      this.atmosphere.update(scene.activeCamera, engine.getDeltaTime() / 1000);
+    }
+
+    engine.beginFrame();
+    scene.render();
+    engine.endFrame();
+  }
+
+  private async warnIfSoftwareRendering(): Promise<void> {
+    const gl = (this.engine as unknown as { _gl: WebGLRenderingContext | null })._gl;
+    if (!gl) return;
+    const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+    if (!debugInfo) return;
+    const renderer = String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) ?? "").toLowerCase();
+    if (renderer.includes("llvmpipe") || renderer.includes("swiftshader")) {
+      console.warn("Software rendering detected:", renderer);
+      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+        status:
+          "PERFORMANCE ALERT: your browser is rendering on the CPU. Turn on hardware acceleration in its settings for smooth play."
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 3000));
     }
   }
 
@@ -22830,6 +23598,10 @@ export class RenderSystem implements ISystem {
   public dispose(): void {
     window.removeEventListener("resize", this.handleResize);
     this._tracker.clear();
+    this.atmosphere?.dispose();
+    this.glow?.dispose();
+    this.ssao?.dispose();
+    this.pipeline?.dispose();
     this.visualRegistry.clear();
     if (this.scene) {
       this.scene.dispose();
@@ -22856,22 +23628,32 @@ export class VisualRegistry implements IVisualRegistry {
   private shadowGen: BABYLON.ShadowGenerator | null = null;
   private visualNodes = new Map<EntityId, BABYLON.TransformNode>();
 
-  public setSceneAndShadows(scene: BABYLON.Scene, shadowGen: BABYLON.ShadowGenerator | null): void {
+  public setScene(scene: BABYLON.Scene): void {
     this.scene = scene;
+  }
+
+  /**
+   * Installs the shadow generator. Nodes registered earlier are added now;
+   * later registrations are added as they arrive.
+   */
+  public setShadowGenerator(shadowGen: BABYLON.ShadowGenerator | null): void {
     this.shadowGen = shadowGen;
     if (shadowGen) {
-      this.visualNodes.forEach((node) => {
-        if (node instanceof BABYLON.AbstractMesh) {
-          shadowGen.addShadowCaster(node);
-          node.receiveShadows = true;
-          node.getChildMeshes().forEach((m) => {
-            if (!m.name.includes("weaver_eye") && !m.name.includes("foot_")) {
-              shadowGen.addShadowCaster(m);
-              m.receiveShadows = true;
-            }
-          });
-        }
-      });
+      this.visualNodes.forEach((node) => this.addCasters(node));
+    }
+  }
+
+  private addCasters(node: BABYLON.TransformNode): void {
+    const gen = this.shadowGen;
+    if (!gen) return;
+    const meshes: BABYLON.AbstractMesh[] =
+      node instanceof BABYLON.AbstractMesh ? [node] : [];
+    meshes.push(...node.getChildMeshes(false));
+    for (const m of meshes) {
+      // Emissive specks (eyes, feet) cast nothing worth the shadow-map cost.
+      if (m.name.includes("weaver_eye") || m.name.includes("foot_") || m.name.includes("eye_")) continue;
+      if (!m.isVisible && m.getTotalVertices() === 0) continue;
+      gen.addShadowCaster(m, false);
     }
   }
 
@@ -22885,10 +23667,7 @@ export class VisualRegistry implements IVisualRegistry {
 
   public registerTransformNode(id: EntityId, node: BABYLON.TransformNode): void {
     this.visualNodes.set(id, node);
-    if (this.shadowGen && node instanceof BABYLON.AbstractMesh) {
-      this.shadowGen.addShadowCaster(node);
-      node.receiveShadows = true;
-    }
+    this.addCasters(node);
   }
 
   public unregisterTransformNode(id: EntityId): void {
@@ -22900,10 +23679,7 @@ export class VisualRegistry implements IVisualRegistry {
   }
 
   public registerShadowCaster(mesh: BABYLON.AbstractMesh): void {
-    if (this.shadowGen) {
-      this.shadowGen.addShadowCaster(mesh);
-      mesh.receiveShadows = true;
-    }
+    this.shadowGen?.addShadowCaster(mesh, false);
   }
 
   public clear(): void {
@@ -23364,6 +24140,8 @@ export class ParallaxScrollSystem implements ISystem {
   private scrollSpeed: number = ARENA_CONFIG.SCROLL_SPEED.BASE;
 
   private cachedScrollables: BABYLON.AbstractMesh[] | null = null;
+  private cameraLocked: { mesh: BABYLON.AbstractMesh; baseY: number }[] | null = null;
+  private scrollingTextures: BABYLON.Texture[] = [];
   private hitStopTimer = 0.0;
   private _tracker = new SubscriptionTracker();
 
@@ -23469,16 +24247,37 @@ export class ParallaxScrollSystem implements ISystem {
     const defaultCameraY = POST_PROCESSING_PRESETS.CAMERA.DEFAULT_POS.y;
     const cameraYOffset = scene.activeCamera ? scene.activeCamera.position.y - defaultCameraY : 0.0;
 
-    const leftWall = scene.getMeshByName("leftWall");
-    const rightWall = scene.getMeshByName("rightWall");
-    const backdropWall = scene.getMeshByName("shaftBackdropWall");
-    if (leftWall && rightWall) {
-      const defaultWallY = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT * 0.1;
-      leftWall.position.y = defaultWallY + cameraYOffset;
-      rightWall.position.y = defaultWallY + cameraYOffset;
-      if (backdropWall) {
-        backdropWall.position.y = defaultWallY + cameraYOffset;
+    if (!this.cameraLocked) {
+      this.cameraLocked = [];
+      for (const name of ["leftWall", "rightWall", "shaftBackdropWall"]) {
+        const m = scene.getMeshByName(name);
+        if (m) this.cameraLocked.push({ mesh: m, baseY: ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT * 0.1 });
       }
+      for (const m of scene.meshes) {
+        if (m.metadata?.type === "camera_locked") {
+          this.cameraLocked.push({ mesh: m, baseY: m.metadata.initialY });
+        }
+      }
+      // Concrete on the walls and back wall slides with the shaft, so the
+      // surfaces themselves read as moving rather than as a static backdrop.
+      this.scrollingTextures = [];
+      for (const name of ["wallMat", "shaftBackdropMat"]) {
+        const mat = scene.getMaterialByName(name) as BABYLON.PBRMaterial | null;
+        if (!mat) continue;
+        for (const t of [mat.albedoTexture, mat.bumpTexture, mat.metallicTexture]) {
+          if (t instanceof BABYLON.Texture) this.scrollingTextures.push(t);
+        }
+      }
+    }
+    for (let i = 0; i < this.cameraLocked.length; i++) {
+      const c = this.cameraLocked[i];
+      c.mesh.position.y = c.baseY + cameraYOffset;
+    }
+    const wallHeight = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT;
+    for (let i = 0; i < this.scrollingTextures.length; i++) {
+      const t = this.scrollingTextures[i];
+      // Offset is in texture repeats: world units / height * repeats over that height.
+      t.vOffset = (((interpolatedOffset - cameraYOffset) / wallHeight) * t.vScale) % 1;
     }
 
     if (!this.cachedScrollables) {
@@ -23499,6 +24298,8 @@ export class ParallaxScrollSystem implements ISystem {
   public dispose(): void {
     this._tracker.clear();
     this.cachedScrollables = null;
+    this.cameraLocked = null;
+    this.scrollingTextures = [];
   }
 }
 
@@ -23512,7 +24313,7 @@ import { TransformComponent } from "../../core/ecs/Components";
 import { SystemContext } from "../../core/engine/SystemContext";
 
 export class TransformHistorySystem implements ISystem {
-  readonly phase = SystemPhase.Gameplay;
+  readonly phase = SystemPhase.PreStep;
 
   constructor(private context: SystemContext) {}
 
