@@ -1,3 +1,7 @@
+import { rng } from "../../core/utils/SeededRng";
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("audio.ambienceNoise");
+
 export class ProceduralAmbienceEngine {
   private noiseSource: AudioBufferSourceNode | null = null;
   private lfo: OscillatorNode | null = null;
@@ -17,7 +21,7 @@ export class ProceduralAmbienceEngine {
       this.noiseBuffer = ctx.createBuffer(1, sampleRate * duration, sampleRate);
       const channelData = this.noiseBuffer.getChannelData(0);
       for (let i = 0; i < channelData.length; i++) {
-        channelData[i] = Math.random() * 2 - 1;
+        channelData[i] = RNG.next() * 2 - 1;
       }
     }
 

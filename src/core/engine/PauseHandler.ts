@@ -4,17 +4,26 @@ import { GameEvent } from "../events/GameEvents";
 export class PauseHandler {
   private isManuallyPaused: boolean = false;
   private gameStarted: boolean = false;
+  private unsubscribeRequests: (() => void) | null = null;
 
   constructor(private broker: IEventBroker, private onPausedChange: (paused: boolean) => void) {}
 
   public init(): void {
     window.addEventListener("keydown", this.handleKeyDown);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    // 04: UI pause/resume (pause button, tap-to-resume, WP8 menus) arrives as PAUSE_REQUESTED.
+    this.unsubscribeRequests = this.broker.subscribe(GameEvent.PAUSE_REQUESTED, ({ paused, reason }) => {
+      if (!this.gameStarted) return;
+      if (reason === "USER") this.isManuallyPaused = paused;
+      this.setPaused(paused);
+    });
   }
 
   public dispose(): void {
     window.removeEventListener("keydown", this.handleKeyDown);
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    this.unsubscribeRequests?.();
+    this.unsubscribeRequests = null;
   }
 
   public setPaused(paused: boolean): void {

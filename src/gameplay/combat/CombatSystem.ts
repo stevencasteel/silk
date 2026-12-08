@@ -13,6 +13,10 @@ import {
   HitStopComponent
 } from "../../core/ecs/Components";
 import { SystemContext } from "../../core/engine/SystemContext";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("combat.knockback");
 
 export class CombatSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
@@ -70,7 +74,7 @@ export class CombatSystem implements ISystem {
     let dy = pTrans.y - wTrans.y;
 
     if (dist < 0.001) {
-      const angle = Math.random() * Math.PI * 2.0;
+      const angle = RNG.next() * Math.PI * 2.0;
       dx = Math.cos(angle) * 0.001;
       dy = Math.sin(angle) * 0.001;
       dist = 0.001;

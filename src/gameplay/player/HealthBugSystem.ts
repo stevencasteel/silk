@@ -22,6 +22,10 @@ import { PlayerStateUtils } from "./states/PlayerStateUtils";
 import { MaterializeImplosionStrategy } from "../juice/ParticleStrategies";
 import { HealthBugPool } from "./HealthBugPool";
 import * as BABYLON from "@babylonjs/core";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("hazards.healthBugs");
 
 export class HealthBugSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
@@ -323,7 +327,7 @@ export class HealthBugSystem implements ISystem {
             if (bug.y >= bug.pauseThresholdY) {
               bug.state = "PAUSED";
               bug.timer = 0.0;
-              bug.pauseDuration = 3.0 + Math.random() * 3.0;
+              bug.pauseDuration = 3.0 + RNG.next() * 3.0;
             }
             break;
           }
@@ -612,8 +616,8 @@ export class HealthBugSystem implements ISystem {
       ? ["NORMAL", "SPIKED_TOP", "SPIKED_RIGHT", "SPIKED_BOTTOM", "SPIKED_LEFT"]
       : ["NORMAL"];
 
-    const chosenVariant = variants[Math.floor(Math.random() * variants.length)];
-    const calculatedPauseY = cameraY - 4.0 + Math.random() * 12.0;
+    const chosenVariant = variants[Math.floor(RNG.next() * variants.length)];
+    const calculatedPauseY = cameraY - 4.0 + RNG.next() * 12.0;
 
 const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant);
     if (bugId !== -1) {
@@ -739,8 +743,8 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
       for (let i = 0; i < pCount; i++) {
         const pMesh = this.acquireHealParticle(scene);
         pMesh.position.set(
-          bugTrans.x + (Math.random() - 0.5) * 0.5,
-          bugTrans.y + (Math.random() - 0.5) * 0.5,
+          bugTrans.x + (RNG.next() - 0.5) * 0.5,
+          bugTrans.y + (RNG.next() - 0.5) * 0.5,
           0
         );
 
@@ -852,7 +856,7 @@ const bugId = this.pool.acquire(startX, startY, calculatedPauseY, chosenVariant)
   private refillLaneBag(): void {
     const indices = [0, 1, 2, 3, 4, 5, 6];
     for (let i = indices.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(RNG.next() * (i + 1));
       const temp = indices[i];
       indices[i] = indices[j];
       indices[j] = temp;

@@ -13,6 +13,10 @@ import {
   ActorCosmeticComponent,
   KinematicVelocityComponent
 } from "../../../core/ecs/Components";
+import { rng } from "../../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("weaver.patrol");
 
 export class WeaverPatrollingState implements IWeaverState {
   public readonly type: WeaverStateType = "PATROLLING";
@@ -26,7 +30,7 @@ export class WeaverPatrollingState implements IWeaverState {
   public enter(ctx: SystemContext): void {
     this.shootTimer = 0.0;
     this.hasTelegraphed = false;
-    this.telegraphDelay = Math.random() * 3.0;
+    this.telegraphDelay = RNG.next() * 3.0;
 
     const ai = ctx.stores.get<WeaverAIComponent>("weaverAI").get(ctx.refs.weaver);
     if (ai) {
@@ -120,7 +124,7 @@ export class WeaverPatrollingState implements IWeaverState {
     if (this.shootTimer >= this.telegraphDelay + 1.0) {
       this.shootTimer = 0.0;
       this.hasTelegraphed = false;
-      this.telegraphDelay = Math.random() * 3.0;
+      this.telegraphDelay = RNG.next() * 3.0;
       aiComp.hue = this.hue;
 
       const transforms = ctx.stores.get<TransformComponent>("transform");

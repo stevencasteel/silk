@@ -6,12 +6,12 @@ import { HitStopComponent, HealthComponent, TetherComponent, ParticleRequestComp
 import { EntitySpawnerSystem } from "../EntitySpawnerSystem";
 import { GAMEPLAY_TUNING, VISUAL_JUICE_CONFIG } from "../../core/engine/ArenaConfig";
 import { HASH_PREFIX, SubscriptionTracker } from "../../core/utils/EngineUtils";
+import { CHEATS_ENABLED } from "../../debug/cheats";
 
 export class GameDirectorSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
 
   private gameState: "PLAYING" | "GAME_OVER" | "VICTORY" = "PLAYING";
-  private resetRequested = false;
 
   private _tracker = new SubscriptionTracker();
 
@@ -28,23 +28,21 @@ export class GameDirectorSystem implements ISystem {
   ) {}
 
   public init(): void {
-    const win = window as unknown as {
-      silkSetWallBugsAllowed?: (enabled: boolean) => void;
-      silkSetHealthBugsAllowed?: (enabled: boolean) => void;
-    };
-    win.silkSetWallBugsAllowed = (enabled: boolean) => {
-      this.context.runtime.wallBugsSpawningAllowed = enabled;
-      console.log("[silk] Wall bugs spawning allowed: " + enabled);
-    };
-    win.silkSetHealthBugsAllowed = (enabled: boolean) => {
-      this.context.runtime.healthBugsSpawningAllowed = enabled;
-      console.log("[silk] Health bugs spawning allowed: " + enabled);
-    };
+    if (CHEATS_ENABLED) {
+      const win = window as unknown as {
+        silkSetWallBugsAllowed?: (enabled: boolean) => void;
+        silkSetHealthBugsAllowed?: (enabled: boolean) => void;
+      };
+      win.silkSetWallBugsAllowed = (enabled: boolean) => {
+        this.context.runtime.wallBugsSpawningAllowed = enabled;
+      };
+      win.silkSetHealthBugsAllowed = (enabled: boolean) => {
+        this.context.runtime.healthBugsSpawningAllowed = enabled;
+      };
+    }
     this._tracker.add(
       this.context.broker.subscribe(GameEvent.PLAYER_DIED, () => {
-        console.log("[GameDirectorSystem] PLAYER_DIED event received!");
         if (this.gameState === "PLAYING" && this.activeCinematic === "NONE") {
-          console.log("[GameDirectorSystem] Commencing PLAYER_DEATH cinematic...");
           this.activeCinematic = "PLAYER_DEATH";
           this.cinematicTimer = 0.0;
           this.maxCinematicSimTime = 0.6;
@@ -67,9 +65,7 @@ export class GameDirectorSystem implements ISystem {
 
     this._tracker.add(
       this.context.broker.subscribe(GameEvent.WEAVER_DIED, () => {
-        console.log("[GameDirectorSystem] WEAVER_DIED event received!");
         if (this.gameState === "PLAYING" && this.activeCinematic === "NONE") {
-          console.log("[GameDirectorSystem] Commencing WEAVER_DEATH cinematic...");
           this.activeCinematic = "WEAVER_DEATH";
           this.cinematicTimer = 0.0;
           this.maxCinematicSimTime = 0.875;
@@ -86,9 +82,6 @@ export class GameDirectorSystem implements ISystem {
     this._tracker.add(
       this.context.broker.subscribe(GameEvent.PLAYER_HEALTH_CHANGED, (payload) => {
         if (payload.hp === 1 && this.gameState === "PLAYING" && this.activeCinematic === "NONE") {
-          console.log(
-            "[GameDirectorSystem] Player dropped to 1 HP! Triggering Adrenaline Surge slomo..."
-          );
           this.adrenalineTimer = this._adrenalineSurgeDuration;
         }
       })
@@ -154,15 +147,25 @@ export class GameDirectorSystem implements ISystem {
       })
     );
 
+    // 04: Retry (results card button, Enter on the menu, or R) arrives as
+    // GAME_RESTART_REQUESTED. Checkpoints (fromCheckpoint > 0) are WP3's;
+    // until EncounterFlow lands every retry is a full restart.
+    this._tracker.add(
+      this.context.broker.subscribe(GameEvent.GAME_RESTART_REQUESTED, () => {
+        if (this.gameState !== "PLAYING") this.resetGame();
+      })
+    );
+
     window.addEventListener("keydown", this.handleKeyDown);
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.key.toLowerCase() === "r" && this.gameState !== "PLAYING") {
-      this.resetGame();
+    if (e.key.toLowerCase() === "r" && !e.repeat && this.gameState !== "PLAYING") {
+      this.context.broker.publish(GameEvent.GAME_RESTART_REQUESTED, { fromCheckpoint: 0 });
     }
 
     if (
+      CHEATS_ENABLED &&
       e.key.toLowerCase() === "k" &&
       this.gameState === "PLAYING" &&
       this.activeCinematic === "NONE"
@@ -179,6 +182,7 @@ export class GameDirectorSystem implements ISystem {
           hp: 0,
           maxHp: wHealth.max
         });
+        this.context.broker.publish(GameEvent.WEAVER_DIED, undefined);
       }
     }
   };
@@ -192,32 +196,17 @@ export class GameDirectorSystem implements ISystem {
       if (hs.timeRemaining > 0) hs.timeRemaining = Math.max(0, hs.timeRemaining - dt);
     }
 
-    if (this.resetRequested) {
-      this.resetGame();
-      this.resetRequested = false;
-      return;
-    }
-
     if (this.activeCinematic !== "NONE") {
       this.cinematicTimer += dt;
-      console.log(
-        `[GameDirectorSystem] Cinematic progress: ${this.cinematicTimer.toFixed(3)} / ${this.maxCinematicSimTime}`
-      );
       if (this.cinematicTimer >= this.maxCinematicSimTime) {
         const finishedCinematic = this.activeCinematic;
         this.activeCinematic = "NONE";
         this.context.runtime.timeScale = 1.0;
 
         if (finishedCinematic === "PLAYER_DEATH") {
-          console.log(
-            "[GameDirectorSystem] Player death cinematic complete! Publishing GAME_OVER event..."
-          );
           this.gameState = "GAME_OVER";
           this.context.broker.publish(GameEvent.GAME_OVER, undefined);
         } else if (finishedCinematic === "WEAVER_DEATH") {
-          console.log(
-            "[GameDirectorSystem] Weaver death cinematic complete! Publishing GAME_WIN event..."
-          );
           this.gameState = "VICTORY";
           this.context.broker.publish(GameEvent.GAME_WIN, undefined);
         }
@@ -234,8 +223,6 @@ export class GameDirectorSystem implements ISystem {
   }
 
   private cleanupGameEnd(): void {
-    console.log("[GameDirectorSystem] Cleaning up game end state...");
-
     // Clear particle requests
     const particleRequests = this.context.stores.get<ParticleRequestComponent>("particleRequest");
     for (const [entityId] of particleRequests.entries()) {
@@ -255,7 +242,6 @@ export class GameDirectorSystem implements ISystem {
   }
 
   private resetGame(): void {
-    console.log("[GameDirectorSystem] Resetting game state...");
     this.gameState = "PLAYING";
     this.activeCinematic = "NONE";
     this.cinematicTimer = 0.0;

@@ -23,9 +23,6 @@ export default defineConfig({
           if (id.includes('@babylonjs/core')) {
             return 'babylon-core';
           }
-          if (id.includes('@babylonjs/havok')) {
-            return 'babylon-havok';
-          }
           if (id.includes('node_modules')) {
             return 'vendor';
           }

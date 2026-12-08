@@ -16,10 +16,17 @@
  * line of index.html. Escape hatch for maths constants only: a trailing
  * `// palette-ok: <reason>` (or `/* palette-ok: ... *\/`) on the same line.
  *
- * Exit code 1 when any violation is found. WP0 ships it scoped; INT wires
- * the global run into `npm run check`.
+ * Exit code 1 when any violation is found.
+ *
+ * Ratchet (INT, wired into `npm run check`):
+ *   npm run lint:palette -- --baseline        # fail only if a file has MORE
+ *                                             # violations than scripts/palette-baseline.json
+ *   npm run lint:palette -- --write-baseline  # re-record the baseline (only ever downwards)
+ * The baseline holds the legacy literals that predate Palette.ts (owners
+ * migrate them; 07 Appendix A). A file missing from the baseline allows 0,
+ * so every new or migrated file must stay clean.
  */
-import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -85,6 +92,52 @@ for (const t of targets) {
 
 let violations = [];
 for (const f of files) violations = violations.concat(scanFile(f));
+
+const BASELINE_PATH = join(ROOT, "scripts", "palette-baseline.json");
+const flags = new Set(process.argv.slice(2).filter((a) => a.startsWith("-")));
+
+function countByFile(list) {
+  const counts = {};
+  for (const v of list) counts[v.rel.split(sep).join("/")] = (counts[v.rel.split(sep).join("/")] ?? 0) + 1;
+  return counts;
+}
+
+if (flags.has("--write-baseline")) {
+  const counts = countByFile(violations);
+  const sorted = Object.fromEntries(Object.keys(counts).sort().map((k) => [k, counts[k]]));
+  writeFileSync(BASELINE_PATH, JSON.stringify({ version: 1, files: sorted }, null, 2) + "\n");
+  console.log(`lint:palette: baseline written (${violations.length} legacy violation(s) in ${Object.keys(sorted).length} file(s)).`);
+  process.exit(0);
+}
+
+if (flags.has("--baseline")) {
+  const baseline = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")).files ?? {} : {};
+  const counts = countByFile(violations);
+  const over = [];
+  let improvable = 0;
+  for (const [file, n] of Object.entries(counts)) {
+    const allowed = baseline[file] ?? 0;
+    if (n > allowed) over.push({ file, n, allowed });
+  }
+  for (const [file, allowed] of Object.entries(baseline)) {
+    if ((counts[file] ?? 0) < allowed) improvable += allowed - (counts[file] ?? 0);
+  }
+  if (over.length > 0) {
+    for (const o of over) {
+      console.log(`${o.file}: ${o.n} colour literal(s), baseline allows ${o.allowed}`);
+      for (const v of violations) if (v.rel.split(sep).join("/") === o.file) console.log(`  ${v.line}:${v.col}  [${v.rule}]  ${v.text}`);
+    }
+    console.log(`\nlint:palette: new colour literals. Use pal()/palHex()/palLinear()/palCss() or CSS vars.`);
+    process.exit(1);
+  }
+  const legacy = violations.length;
+  console.log(
+    `lint:palette: OK (ratchet; ${legacy} legacy literal(s) in ${Object.keys(counts).length} file(s) remain to migrate` +
+      (improvable > 0 ? `; ${improvable} already removed: tighten with --write-baseline` : "") +
+      ")"
+  );
+  process.exit(0);
+}
 
 if (violations.length === 0) {
   console.log(`lint:palette: OK (${files.length} file${files.length === 1 ? "" : "s"} scanned)`);

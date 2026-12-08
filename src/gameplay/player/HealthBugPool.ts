@@ -14,6 +14,10 @@ import {
   KinematicVelocityComponent,
   CollisionResponseComponent
 } from "../../core/ecs/Components";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("hazards.healthBugPool");
 
 export interface PooledBug {
   entityId: EntityId;
@@ -97,7 +101,7 @@ export class HealthBugPool {
       state: "FLYING_UP",
       variant,
       timer: 0.0,
-      pauseDuration: 3.0 + Math.random() * 3.0,
+      pauseDuration: 3.0 + RNG.next() * 3.0,
       x: startX,
       y: startY,
       preInfluenceX: startX,

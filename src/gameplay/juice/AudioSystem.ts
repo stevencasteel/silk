@@ -6,6 +6,10 @@ import { SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { TetherComponent, TraversalStateComponent, HealthBugComponent } from "../../core/ecs/Components";
 import * as Tone from "tone";
 import { ProceduralAmbienceEngine } from "./ProceduralAmbienceEngine";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("audio.variation");
 
 export class AudioSystem implements ISystem, IUpdateable, IDisposable {
   readonly phase = SystemPhase.PostRender;
@@ -474,7 +478,7 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
   private startRatchet(): void {
     if (this._isInitialized && this._ratchetPlayer && this._ratchetPlayer.loaded) {
       if (this._ratchetPlayer.state !== "started") {
-        const randomOffset = Math.random() * 6.0;
+        const randomOffset = RNG.next() * 6.0;
         this._ratchetPlayer.start(undefined, randomOffset);
       }
     }
@@ -504,9 +508,9 @@ export class AudioSystem implements ISystem, IUpdateable, IDisposable {
       if (player.state === "started") {
         player.stop();
       }
-      const cents = (Math.random() - 0.5) * 2 * detuneVar * 0.75;
+      const cents = (RNG.next() - 0.5) * 2 * detuneVar * 0.75;
       player.playbackRate = Math.pow(2, cents / 1200);
-      player.volume.value = (Math.random() - 0.5) * 2 * volVar;
+      player.volume.value = (RNG.next() - 0.5) * 2 * volVar;
       player.start();
     } catch {
       // Defensive

@@ -36,7 +36,6 @@ import type { Difficulty, ProfileSnapshot, Settings } from "../config/settings";
 
 export enum GameEvent {
   // ---- boot / lifecycle ----------------------------------------------------
-  GAME_INITIALIZED = "GAME_INITIALIZED",
   GAME_BOOT_PROGRESS = "GAME_BOOT_PROGRESS",
   BOOT_FAILED = "BOOT_FAILED",
   GAME_STARTED = "GAME_STARTED",
@@ -151,7 +150,6 @@ export type CheckpointIndex = 0 | 1 | 2 | 3;
 
 export interface GameEventMap {
   // ---- boot / lifecycle ----------------------------------------------------
-  [GameEvent.GAME_INITIALIZED]: void;
   /**
    * 04 §5.3: `{ stage, stageProgress, progress }`. `status`/`phase` are kept
    * (deprecated) until WP8 replaces the boot UI; `progress` stays optional

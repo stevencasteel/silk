@@ -26,6 +26,10 @@ import { ARENA_CONFIG, WEAVER_AI_TUNING, VISUAL_JUICE_CONFIG, GAMEPLAY_TUNING } 
 import { getWeaverAbdomenTip, SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { ProjectilePool } from "./ProjectilePool";
 import * as BABYLON from "@babylonjs/core";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("combat.projectiles");
 
 export class ProjectileSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
@@ -190,7 +194,7 @@ export class ProjectileSystem implements ISystem {
       } else {
         const vel = sysCtx.stores.get<KinematicVelocityComponent>("velocity").get(projId);
         if (vel) {
-          const deflectAngle = Math.PI / 2 + (Math.random() - 0.5) * 1.0;
+          const deflectAngle = Math.PI / 2 + (RNG.next() - 0.5) * 1.0;
           const deflectSpeed = WEAVER_AI_TUNING.SHOOT.SPEED * 0.95;
           vel.x = Math.cos(deflectAngle) * deflectSpeed;
           vel.y = Math.sin(deflectAngle) * deflectSpeed;
@@ -1003,7 +1007,7 @@ vel.y = (dy / dist) * speed;
         }
 
         const progress = Math.min(1.0, p.lifeTime / WEAVER_AI_TUNING.SHOOT.TELEGRAPH_TIME);
-        const undulateSpeed = 30.0;
+        const undulateSpeed = 11.0; // rad/s ≈ 1.75 Hz (≤ 2 Hz pulse rule)
         const undulateAmp = 0.08 * (1.0 - progress);
         const pulse = 1.0 + Math.sin(p.lifeTime * undulateSpeed) * (0.05 + undulateAmp);
         const currentBallScale = progress * pulse;

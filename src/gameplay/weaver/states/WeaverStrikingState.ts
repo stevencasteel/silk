@@ -16,6 +16,10 @@ import {
   TetherComponent
 } from "../../../core/ecs/Components";
 import { HASH_PREFIX, getDistance2D, getWeaverAbdomenTip } from "../../../core/utils/EngineUtils";
+import { rng } from "../../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("weaver.striking");
 
 export class WeaverStrikingState implements IWeaverState {
   public readonly type: WeaverStateType = "STRIKING";
@@ -194,14 +198,11 @@ export class WeaverStrikingState implements IWeaverState {
         }
 
         if (this.currentPhase === "PREP") {
-          const strobeHz = WEAVER_AI_TUNING.DASH.STROBE_FREQ;
-          const step = Math.floor(this.phaseTimer * strobeHz);
-          aiComp.hue =
-            step % 2 === 0
-              ? HASH_PREFIX + VISUAL_JUICE_CONFIG.WEAVER_COLORS.DASH_THRUST
-              : HASH_PREFIX + VISUAL_JUICE_CONFIG.WEAVER_COLORS.DASH_PREP;
+          // Steady PREP colour: the old 16 Hz two-colour strobe broke the
+          // photosensitivity rules (no periodic visual above 2 Hz, 02 §4.5).
+          aiComp.hue = HASH_PREFIX + VISUAL_JUICE_CONFIG.WEAVER_COLORS.DASH_PREP;
 
-          if (Math.random() < WEAVER_AI_TUNING.DASH.CAMERA_SHAKE_PREP_FREQ) {
+          if (RNG.next() < WEAVER_AI_TUNING.DASH.CAMERA_SHAKE_PREP_FREQ) {
             aiComp.shakeRequested = true;
             aiComp.shakeAmplitude = WEAVER_AI_TUNING.DASH.CAMERA_SHAKE_PREP_AMP;
             aiComp.shakeDuration = WEAVER_AI_TUNING.DASH.CAMERA_SHAKE_PREP_DUR;

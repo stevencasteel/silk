@@ -1,5 +1,4 @@
 import { IWeaverState, WeaverStateType } from "../IWeaverState";
-import { GameEvent } from "../../../core/events/GameEvents";
 import { VISUAL_JUICE_CONFIG, WEAVER_AI_TUNING } from "../../../core/engine/ArenaConfig";
 import { SystemContext } from "../../../core/engine/SystemContext";
 import { WeaverAIComponent, ActorCosmeticComponent } from "../../../core/ecs/Components";
@@ -33,7 +32,9 @@ export class WeaverDefeatedState implements IWeaverState {
         cosmetic.gaitTuck = 0.82;
       }
     }
-    ctx.broker.publish(GameEvent.WEAVER_DIED, undefined);
+    // WEAVER_DIED has one publisher (HealthSystem, on the lethal hit); this
+    // state only reacts. Publishing here too doubled the death audio,
+    // lighting flash and shatter debris.
   }
 
   public exit(): void {}

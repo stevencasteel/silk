@@ -96,17 +96,10 @@ export class Engine {
     } catch (error) {
       console.error("Critical error during engine startup:", error);
       const detail = error instanceof Error ? error.message : String(error);
-      const errMsg = "BOOT FAILED: " + detail;
-      // 04 §5.4: the fatal screen keys off BOOT_FAILED (WP8); the legacy
-      // status string below keeps today's loading overlay behaviour.
+      // 04 §5.4: the boot shell (bootstrap.ts today, WP8's fatal screen later) keys off BOOT_FAILED.
       this.broker.publish(GameEvent.BOOT_FAILED, {
         code: /webgl|context/i.test(detail) ? "WEBGL_UNAVAILABLE" : "UNKNOWN",
         detail
-      });
-      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-        status: errMsg,
-        progress: 0,
-        phase: 0
       });
     }
   }

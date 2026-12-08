@@ -48,7 +48,7 @@ export default function App() {
         const unsubscribe = engine.eventBroker.subscribe(
           GameEvent.GAME_BOOT_PROGRESS,
           (payload) => {
-            if (payload.status === "READY") {
+            if (payload.stage === "READY") {
               unsubscribe();
               useOverlayStore.getState().setAwaitingGesture(true);
             }
@@ -58,6 +58,8 @@ export default function App() {
         engineInstance.start();
       })
       .catch((error) => {
+        // StrictMode mounts twice in dev: the first bootstrap is superseded, not failed.
+        if (cancelled) return;
         console.error("Failed to initialize game:", error);
       });
 

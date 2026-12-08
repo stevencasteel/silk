@@ -17,6 +17,10 @@ import { POST_PROCESSING_PRESETS } from "../../core/engine/ArenaConfig";
 import { GameEvent } from "../../core/events/GameEvents";
 import { FaunaVisualFactory } from "../../visual/mesh/FaunaVisualFactory";
 import * as BABYLON from "@babylonjs/core";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("hazards.wallBugs");
 
 interface PooledBug {
   entityId: number;
@@ -187,7 +191,7 @@ export class WallBugSystem implements ISystem {
     const indices = [0, 1, 2, 3, 4, 5, 6];
 
     for (let i = indices.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(RNG.next() * (i + 1));
       const temp = indices[i];
       indices[i] = indices[j];
       indices[j] = temp;
@@ -216,11 +220,11 @@ export class WallBugSystem implements ISystem {
     const startY = cameraY + 28.0;
     const startX = this.getNextLane();
 
-    const heightScale = 1.0 + Math.random() * 0.6;
+    const heightScale = 1.0 + RNG.next() * 0.6;
     const finalHeight = 7.2 * heightScale;
     const finalWidth = 1.15;
 
-    const rand = Math.random();
+    const rand = RNG.next();
     
     const isSpikedAllowed = this.context.runtime.weaverDamageCount >= 3;
     const spikedSide: "LEFT" | "RIGHT" | "NONE" = isSpikedAllowed

@@ -11,13 +11,13 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
-    "check": "tsc -b && eslint .",
+    "check": "tsc -b && eslint . && node scripts/check-palette.mjs --baseline && node scripts/gates.mjs",
+    "gates": "node scripts/gates.mjs",
     "lint:palette": "node scripts/check-palette.mjs",
     "textures": "node -e \"console.log('npm run textures: the texture pipeline (scripts/build_textures.mjs, 06 section 3) is owned by the texture/WP6 pipeline and runs outside this repo. Drop its output into public/textures/ (manifest.json + <id>-<size>.webp). The game runs with the folder empty.')\""
   },
   "dependencies": {
     "@babylonjs/core": "^7.47.0",
-    "canvas-confetti": "^1.9.4",
     "framer-motion": "^12.40.0",
     "lucide-react": "^1.16.0",
     "react": "^19.2.6",
@@ -28,7 +28,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.3.0",
-    "@types/canvas-confetti": "^1.9.0",
     "@types/node": "^24.12.4",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",

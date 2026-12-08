@@ -103,9 +103,10 @@ const OVERLAY_RESET = {
   isPaused: false,
   awaitingGesture: false,
   menuIndex: 0,
-  calibrationStep: 0,
-  publishEvent: () => {},
-  setPublishEvent: () => {}
+  calibrationStep: 0
+  // publishEvent / setPublishEvent are wiring, not run state: a reset must
+  // keep the broker bridge HudSyncSystem installed (resetting them cut every
+  // UI -> game event after the first retry).
 };
 
 export const usePlayerStore = create<PlayerState>((set) => ({

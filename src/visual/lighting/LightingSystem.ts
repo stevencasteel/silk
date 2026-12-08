@@ -3,7 +3,10 @@ import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
 import { GameEvent } from "../../core/events/GameEvents";
 import { SystemContext } from "../../core/engine/SystemContext";
-import { POST_PROCESSING_PRESETS, LIGHTING_RIG } from "../../core/engine/ArenaConfig";
+import { POST_PROCESSING_PRESETS, LIGHTING_RIG, FLASH_LIMITER, PHOTOSENSITIVITY } from "../../core/engine/ArenaConfig";
+
+/** Strain shimmer on the player light: 1.5 Hz, under PHOTOSENSITIVITY.PULSE_MAX_HZ (was 4.5 Hz). */
+const STRAIN_PULSE_RAD_S = 2 * Math.PI * Math.min(1.5, PHOTOSENSITIVITY.PULSE_MAX_HZ);
 import { getQualityTier } from "../scene/QualityTier";
 import { VisualRegistry } from "../scene/VisualRegistry";
 import * as BABYLON from "@babylonjs/core";
@@ -244,6 +247,10 @@ export class LightingSystem implements ISystem {
     atWeaver = false
   ): void {
     if (!this.fxLight || intensity < this.fxIntensity * 0.6) return;
+    // TD10: every fx-light flash goes through the limiter; refused ones use the non-flash level.
+    const grant = this.context.services.flash.request("FX_LIGHT", 0.1, intensity);
+    if (grant === "DENIED") return;
+    if (grant === "DOWNGRADED") intensity = Math.min(intensity, FLASH_LIMITER.DOWNGRADE_FX_INTENSITY);
     if (atWeaver) {
       const node = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
       if (node) {
@@ -263,6 +270,8 @@ export class LightingSystem implements ISystem {
   }
 
   private triggerDeathFlash(): void {
+    const grant = this.context.services.flash.request("FX_LIGHT", 0.25, LIGHTING_RIG.WEAVER.INTENSITY * 2.2);
+    if (grant !== "GRANTED" && grant !== "MERGED") return;
     this.flashTimer = 0.6;
     this.weaverColor.set(3, 3, 3);
   }
@@ -324,7 +333,10 @@ export class LightingSystem implements ISystem {
     if (playerNode && this.playerLight) {
       this.playerLight.position.set(playerNode.position.x, playerNode.position.y, playerNode.position.z - 1.6);
       const t = this.tension;
-      const pulse = t >= 0.8 ? 0.25 * Math.sin(this.time * 28) : 0;
+      const pulse =
+        t >= 0.8 && !this.context.runtime.settings.reducedMotionEffective
+          ? 0.25 * Math.sin(this.time * STRAIN_PULSE_RAD_S)
+          : 0;
       this.playerLight.intensity =
         rig.PLAYER.BASE_INTENSITY + rig.PLAYER.TENSION_INTENSITY * t * t * (1 + pulse);
     }

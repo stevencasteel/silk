@@ -12,6 +12,10 @@ import {
   TraversalStateComponent
 } from "../../core/ecs/Components";
 import { GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
+import { rng } from "../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("physics.separation");
 
 export class CollisionResolutionSystem implements ISystem {
   readonly phase = SystemPhase.Collision;
@@ -54,7 +58,7 @@ export class CollisionResolutionSystem implements ISystem {
           let dy = hubTrans.y - hbTrans.y;
           let len = Math.sqrt(dx * dx + dy * dy);
           if (len < 0.001) {
-            const angle = Math.random() * Math.PI * 2;
+            const angle = RNG.next() * Math.PI * 2;
             dx = Math.cos(angle);
             dy = Math.sin(angle);
             len = 1.0;

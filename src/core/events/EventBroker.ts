@@ -30,12 +30,6 @@ export class EventBroker implements IEventBroker {
     }
   }
 
-  public getTraffic(): Map<string, number> {
-    return new Map<string, number>();
-  }
-
-  public clearTraffic(): void {}
-
   public clear(): void {
     this.listeners.clear();
   }

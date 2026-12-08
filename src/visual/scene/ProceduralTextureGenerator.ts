@@ -62,15 +62,56 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
     normal: BABYLON.DynamicTexture;
     orm: BABYLON.DynamicTexture;
   }> {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const res = config.resolution;
       const albedoTex = new BABYLON.DynamicTexture(`${name}_albedo`, res, scene, true);
       const normalTex = new BABYLON.DynamicTexture(`${name}_normal`, res, scene, true);
       const ormTex = new BABYLON.DynamicTexture(`${name}_orm`, res, scene, true);
 
-      const worker = new Worker(new URL("./ProceduralTextureWorker.ts", import.meta.url), {
-        type: "module"
-      });
+      // Strict-CSP hosts (the sandboxed web artifact) may refuse module
+      // workers. Boot must never fail on that: fall back to flat maps that
+      // keep each material's base colour, roughness and metallic.
+      const settleFlat = (): void => {
+        const fill = (tex: BABYLON.DynamicTexture, r: number, g: number, b: number): void => {
+          const c = tex.getContext() as unknown as CanvasRenderingContext2D | null;
+          if (!c) return;
+          const img = c.createImageData(res, res);
+          const d = img.data;
+          for (let i = 0; i < d.length; i += 4) {
+            d[i] = r;
+            d[i + 1] = g;
+            d[i + 2] = b;
+            d[i + 3] = 255;
+          }
+          c.putImageData(img, 0, 0);
+          tex.update();
+        };
+        const tint = 0.93 * 255;
+        fill(albedoTex, config.baseColor.r * tint, config.baseColor.g * tint, config.baseColor.b * tint);
+        fill(normalTex, 128, 128, 255);
+        fill(
+          ormTex,
+          242,
+          ((config.roughnessMin + config.roughnessMax) * 0.5) * 255,
+          config.metallic * 255
+        );
+        const textures = { albedo: albedoTex, normal: normalTex, orm: ormTex };
+        ProceduralTextureGenerator.textureCache.set(name, textures);
+        ProceduralTextureGenerator.promiseCache.delete(name);
+        if (onProgress) onProgress(1.0);
+        resolve(textures);
+      };
+
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL("./ProceduralTextureWorker.ts", import.meta.url), {
+          type: "module"
+        });
+      } catch (err) {
+        console.warn(`[ProceduralTextureGenerator] worker unavailable (${String(err)}); using flat maps for ${name}.`);
+        settleFlat();
+        return;
+      }
 
       worker.onmessage = (e: MessageEvent<TextureWorkerResponse>) => {
         const data = e.data;
@@ -109,7 +150,8 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
 
       worker.onerror = (err) => {
         worker.terminate();
-        reject(err);
+        console.warn(`[ProceduralTextureGenerator] worker failed (${err.message}); using flat maps for ${name}.`);
+        settleFlat();
       };
 
       const payload = {

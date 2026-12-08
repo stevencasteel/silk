@@ -37,7 +37,10 @@ export async function bootstrapApplication(canvas: HTMLCanvasElement): Promise<E
 
     const unsubscribe = engine.eventBroker.subscribe(GameEvent.GAME_BOOT_PROGRESS, (payload) => {
       if (bootstrapId === currentBootstrapId) {
-        if (payload.status !== undefined) {
+        if (payload.stage === "READY") {
+          overlay.setBootStatus("READY");
+          overlay.addBootLog("READY");
+        } else if (payload.status !== undefined) {
           overlay.setBootStatus(payload.status);
           overlay.addBootLog(payload.status);
         }
@@ -50,7 +53,19 @@ export async function bootstrapApplication(canvas: HTMLCanvasElement): Promise<E
       }
     });
 
-    engine._bootProgressUnsubscribe = unsubscribe;
+    // 04 §5.4: a failed boot surfaces through BOOT_FAILED (Engine, WP6).
+    const unsubscribeFailed = engine.eventBroker.subscribe(GameEvent.BOOT_FAILED, ({ detail }) => {
+      if (bootstrapId !== currentBootstrapId) return;
+      const errMsg = "BOOT FAILED: " + detail;
+      overlay.setBootStatus(errMsg);
+      overlay.addBootLog(errMsg);
+      overlay.setLoadingProgress(0);
+    });
+
+    engine._bootProgressUnsubscribe = () => {
+      unsubscribe();
+      unsubscribeFailed();
+    };
     return engine;
   } catch (error) {
     if (bootstrapId === currentBootstrapId) {

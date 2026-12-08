@@ -184,7 +184,8 @@ const transformStore = this.context.stores.get<TransformComponent>("transform");
           }
 
 if (pCosmetic.hitFlashTimer !== undefined && pCosmetic.hitFlashTimer > 0) {
-            mat.emissiveColor.set(4.0, 4.0, 4.0);
+            const rim = pCosmetic.rimFlashIntensity ?? 4.0;
+            mat.emissiveColor.set(rim, rim, rim);
           } else if (flashAlpha > 0) {
             const flashR = 0.01;
             const flashG = 0.01;
@@ -248,7 +249,8 @@ if (pCosmetic.hitFlashTimer !== undefined && pCosmetic.hitFlashTimer > 0) {
           }
 
 if (wCosmetic.hitFlashTimer !== undefined && wCosmetic.hitFlashTimer > 0) {
-            pbrMat.emissiveColor.set(4.0, 4.0, 4.0);
+            const rim = wCosmetic.rimFlashIntensity ?? 4.0;
+            pbrMat.emissiveColor.set(rim, rim, rim);
           } else {
             pbrMat.emissiveColor.set(
               matColor.r * scale + pulse * 0.12,

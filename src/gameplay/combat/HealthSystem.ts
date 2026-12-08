@@ -11,7 +11,10 @@ import {
 } from "../../core/ecs/Components";
 import { DamageRequestCommand } from "./CombatCommands";
 import { GameEvent } from "../../core/events/GameEvents";
-import { GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
+import { GAMEPLAY_TUNING, FLASH_LIMITER } from "../../core/engine/ArenaConfig";
+
+/** Emissive level of the white hit rim (VisualStateDressingSystem). */
+const HIT_RIM_INTENSITY = 4.0;
 
 export class HealthSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
@@ -61,9 +64,7 @@ health.current = Math.max(0, health.current - cmd.amount);
       // Arcade Hit-Flash
       const cosmetics = this.context.stores.get<ActorCosmeticComponent>("cosmetic");
       const cosmetic = cosmetics.get(cmd.targetId);
-      if (cosmetic && cmd.amount > 0) {
-        cosmetic.hitFlashTimer = 0.06;
-      }
+      if (cosmetic && cmd.amount > 0) this.requestHitRim(cosmetic, isPlayer);
 
       // Only trigger a new iframe window if actual health damage is taken
       if (iframe && cmd.amount > 0) {
@@ -95,9 +96,7 @@ health.current = Math.max(0, health.current - cmd.amount);
       // Arcade Hit-Flash
       const cosmetics = this.context.stores.get<ActorCosmeticComponent>("cosmetic");
       const cosmetic = cosmetics.get(cmd.targetId);
-      if (cosmetic && cmd.amount > 0) {
-        cosmetic.hitFlashTimer = 0.06;
-      }
+      if (cosmetic && cmd.amount > 0) this.requestHitRim(cosmetic, isPlayer);
 
       this.publishDamageEvents(
         GameEvent.WEAVER_DAMAGED,
@@ -109,6 +108,18 @@ health.current = Math.max(0, health.current - cmd.amount);
         health.max
       );
     }
+  }
+
+  /**
+   * The white hit rim (emissive 4.0) is a RIM flash (TD10): the Weaver covers
+   * well over 5% of the screen, so its rim is counted; refused requests use
+   * the non-flash rim level (FLASH_LIMITER.DOWNGRADE_RIM).
+   */
+  private requestHitRim(cosmetic: ActorCosmeticComponent, isPlayer: boolean): void {
+    const grant = this.context.services.flash.request("RIM", isPlayer ? 0.02 : 0.15, HIT_RIM_INTENSITY);
+    if (grant === "DENIED") return;
+    cosmetic.hitFlashTimer = 0.06;
+    cosmetic.rimFlashIntensity = grant === "DOWNGRADED" ? FLASH_LIMITER.DOWNGRADE_RIM : HIT_RIM_INTENSITY;
   }
 
   private publishDamageEvents(

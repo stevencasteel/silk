@@ -6,7 +6,7 @@ import { useCursorStore } from "../cursor/useCursorStore";
 import { motion, AnimatePresence } from "framer-motion";
 import { GameEvent } from "../../core/events/GameEvents";
 import { VISUAL_JUICE_CONFIG, GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
-import confetti from "canvas-confetti";
+import { startEndScreenMotes } from "./EndScreenMotes";
 
 interface CalibrationStepMeta {
   successTitle: string;
@@ -20,6 +20,12 @@ interface CalibrationStepMeta {
     isDown: boolean
   ) => React.ReactNode;
 }
+
+/** Reduced motion (04 §13): the tension bar keeps its fill but stops pulsing. */
+const reducedMotionQuery: { readonly matches: boolean } =
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : { matches: false };
 
 const CALIBRATION_STEPS: Record<number, CalibrationStepMeta> = {
   0: {
@@ -269,8 +275,8 @@ export const HudOverlay: React.FC = () => {
   const isDownPressed = !!(pressedKeys["s"] || pressedKeys["arrowdown"]);
 
   const handleRetryClick = useCallback(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "r" }));
-  }, []);
+    publishEvent(GameEvent.GAME_RESTART_REQUESTED, { fromCheckpoint: 0 });
+  }, [publishEvent]);
 
   const playTickSynth = useCallback(() => {
     publishEvent(GameEvent.UI_SFX_TICK, undefined);
@@ -340,7 +346,9 @@ export const HudOverlay: React.FC = () => {
         tensionBarFillRef.current.style.background = color;
 
         if (tension > uiConfig.MIN_TENSION_FOR_EFFECTS) {
-          const pulse = 1.0 + Math.sin(performance.now() * uiConfig.PULSE_FREQ * tension) * uiConfig.PULSE_AMP;
+          const pulse = reducedMotionQuery.matches
+            ? 1.0
+            : 1.0 + Math.sin(performance.now() * uiConfig.PULSE_FREQ * Math.min(1, tension)) * uiConfig.PULSE_AMP;
           tensionBarFillRef.current.style.boxShadow = `0 0 ${Math.floor(12 * tension * pulse)}px ${glow}`;
           tensionBarFillRef.current.style.transform = `scaleY(${pulse.toFixed(2)})`;
         } else {
@@ -556,110 +564,10 @@ export const HudOverlay: React.FC = () => {
 
   useEffect(() => {
     if (!overlayVisible) return;
-
-    let cleanupFn: (() => void) | undefined = undefined;
-    const confettiCanvas = document.getElementById("confetti-canvas") as HTMLCanvasElement | null;
-    
-    if (confettiCanvas) {
-      const myConfetti = confetti.create(confettiCanvas, { resize: true, useWorker: true });
-
-      if (overlayTitle === "VICTORY") {
-        const fireConfetti = () => {
-          myConfetti({
-            particleCount: 360,
-            spread: 80,
-            origin: { y: 0.55, x: 0.5 },
-            colors: ["#10b981", "#34d399", "#a7f3d0", "#ffffff"]
-          });
-          myConfetti({
-            particleCount: 200,
-            spread: 45,
-            angle: 135,
-            origin: { y: 0.55, x: 0.5 },
-            colors: ["#10b981", "#34d399", "#a7f3d0", "#ffffff"]
-          });
-          myConfetti({
-            particleCount: 200,
-            spread: 45,
-            angle: 45,
-            origin: { y: 0.55, x: 0.5 },
-            colors: ["#10b981", "#34d399", "#a7f3d0", "#ffffff"]
-          });
-        };
-
-        fireConfetti();
-        const intervalId = setInterval(fireConfetti, 3000);
-
-        let rainIndex = 0;
-        const NUM_LANES = 8;
-        const victoryColors = ["#10b981", "#34d399", "#a7f3d0", "#ffffff"];
-        const rainIntervalId = setInterval(() => {
-          for (let k = 0; k < 24; k++) {
-            const currentLane = (rainIndex + k) % NUM_LANES;
-            const xCoord = (currentLane / (NUM_LANES - 1)) * 0.45 + 0.275 + (Math.random() - 0.5) * 0.05;
-            const randomColor = victoryColors[Math.floor(Math.random() * victoryColors.length)];
-            myConfetti({
-              particleCount: 1,
-              angle: 270 + (Math.random() - 0.5) * 10,
-              spread: 15,
-              startVelocity: 14 + Math.random() * 8,
-              decay: 0.95,
-              gravity: 0.85,
-              origin: {
-                y: 0.55,
-                x: Math.max(0.01, Math.min(0.99, xCoord))
-              },
-              colors: [randomColor]
-            });
-          }
-          rainIndex = (rainIndex + 1) % 8;
-        }, 120);
-
-        cleanupFn = () => {
-          clearInterval(intervalId);
-          clearInterval(rainIntervalId);
-          myConfetti.reset();
-        };
-
-      } else if (overlayTitle === "DEFEATED") {
-        let laneIndex = 0;
-        const NUM_LANES = 8;
-        const defeatColors = ["#ef4444", "#dc2626", "#b91c1c", "#991b1b", "#7f1d1d"];
-        
-        const intervalId = setInterval(() => {
-          for (let k = 0; k < 30; k++) {
-            const currentLane = (laneIndex + k) % NUM_LANES;
-            const xCoord = (currentLane / (NUM_LANES - 1)) * 0.9 + 0.05 + (Math.random() - 0.5) * 0.05;
-            const randomColor = defeatColors[Math.floor(Math.random() * defeatColors.length)];
-            
-            myConfetti({
-              particleCount: 1,
-              angle: 270 + (Math.random() - 0.5) * 10,
-              spread: 15,
-              startVelocity: 14 + Math.random() * 8,
-              decay: 0.95,
-              gravity: 0.85,
-              scalar: 0.65 + Math.random() * 0.3,
-              origin: { 
-                y: -0.15,
-                x: Math.max(0.01, Math.min(0.99, xCoord)) 
-              },
-              colors: [randomColor]
-            });
-          }
-          laneIndex = (laneIndex + 3) % NUM_LANES;
-        }, 120);
-
-        cleanupFn = () => {
-          clearInterval(intervalId);
-          myConfetti.reset();
-        };
-      }
-    }
-    
-    return () => {
-      if (cleanupFn) cleanupFn();
-    };
+    if (overlayTitle !== "VICTORY" && overlayTitle !== "DEFEATED") return;
+    const motesCanvas = document.getElementById("end-motes-canvas") as HTMLCanvasElement | null;
+    if (!motesCanvas) return;
+    return startEndScreenMotes(motesCanvas, overlayTitle);
   }, [overlayVisible, overlayTitle]);
 
   const isBooting = bootStatus !== "READY" && !awaitingGesture;
@@ -1315,7 +1223,7 @@ export const HudOverlay: React.FC = () => {
       <AnimatePresence>
         {overlayVisible && (
           <div className="overlay-root backdrop-wipe-active pointer-events-auto overflow-hidden flex flex-col justify-center items-center gap-4">
-            <canvas id="confetti-canvas" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 1 }} />
+            <canvas id="end-motes-canvas" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 1 }} />
             
             <motion.div
               layout
@@ -1521,6 +1429,7 @@ export const HudOverlay: React.FC = () => {
         <div
           className="overlay-root font-mono pointer-events-auto flex items-center justify-center"
           style={{ background: "rgba(12, 13, 17, 0.65)" }}
+          onClick={() => publishEvent(GameEvent.PAUSE_REQUESTED, { paused: false, reason: "USER" })}
         >
           <div className="flex flex-col items-center justify-center text-center animate-bounce-short">
             <h1
@@ -1530,7 +1439,7 @@ export const HudOverlay: React.FC = () => {
               PAUSED
             </h1>
             <p className="text-[11px] text-zinc-400 tracking-[0.15em] uppercase mt-2">
-              PRESS 'P' TO RESUME
+              PRESS 'P' OR TAP TO RESUME
             </p>
           </div>
         </div>

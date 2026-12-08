@@ -13,6 +13,10 @@ import { HASH_PREFIX, getDistance2D } from "../../../core/utils/EngineUtils";
 import { WEB_SPLAT_STRATEGY } from "../../juice/ParticleStrategies";
 import { ARENA_CONFIG } from "../../../core/engine/ArenaConfig";
 import * as BABYLON from "@babylonjs/core";
+import { rng } from "../../../core/utils/SeededRng";
+
+/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
+const RNG = rng("weaver.shockwave");
 
 interface ShockwaveRing {
   mesh: BABYLON.Mesh;
@@ -153,7 +157,7 @@ export class WeaverShockwaveState implements IWeaverState {
         
       }
     } else if (this.phase === "TELEGRAPH") {
-      const pulse = Math.sin(this.timer * 45.0) * 0.15;
+      const pulse = Math.sin(this.timer * 11.0) * 0.15; // ≈ 1.75 Hz (≤ 2 Hz pulse rule)
       cosmetic.targetScaleX = 1.25 + pulse;
       cosmetic.targetScaleY = 0.75 - pulse;
       cosmetic.targetScaleZ = 1.25;
@@ -164,7 +168,7 @@ export class WeaverShockwaveState implements IWeaverState {
       cosmetic.gaitFrequency = 20.0;
       cosmetic.gaitTuck = 0.8;
 
-      if (Math.random() < 0.5) {
+      if (RNG.next() < 0.5) {
         ai.shakeRequested = true;
         ai.shakeAmplitude = 0.12;
         ai.shakeDuration = 0.05;

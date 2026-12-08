@@ -1,7 +1,8 @@
 import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
 import { ArenaGeometry } from "../mesh/ArenaGeometry";
-import { POST_PROCESSING_PRESETS, LIGHTING_RIG } from "../../core/engine/ArenaConfig";
+import { POST_PROCESSING_PRESETS, LIGHTING_RIG, PHOTOSENSITIVITY } from "../../core/engine/ArenaConfig";
+import type { IFlashLimiter } from "../../contracts/IServices";
 import { VisualRegistry } from "./VisualRegistry";
 import { IEventBroker } from "../../contracts/ICore";
 import { GameEvent } from "../../core/events/GameEvents";
@@ -39,6 +40,19 @@ export class RenderSystem implements ISystem {
   private tension = 0;
   private launchKick = 0;
   private time = 0;
+  /** Photosensitivity gate (TD10); set by the composition root. Reads through on use. */
+  private flashGate: (() => IFlashLimiter) | null = null;
+
+  /** INT: vignette pulses and exposure kicks are flashes and go through the limiter. */
+  public setFlashLimiter(gate: () => IFlashLimiter): void {
+    this.flashGate = gate;
+  }
+
+  private flashGranted(kind: "VIGNETTE" | "EXPOSURE", areaFrac: number, intensity: number): boolean {
+    if (!this.flashGate) return true;
+    const grant = this.flashGate().request(kind, areaFrac, intensity);
+    return grant === "GRANTED" || grant === "MERGED";
+  }
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -255,14 +269,16 @@ export class RenderSystem implements ISystem {
 
   private subscribe(): void {
     this._tracker.add(
-      this.broker.subscribe(GameEvent.PLAYER_DAMAGED, () => {
-        this.aberration = Math.max(this.aberration, 45);
-        this.damagePulse = 1;
+      this.broker.subscribe(GameEvent.PLAYER_DAMAGED, (p) => {
+        // Zero-damage web hits and i-frame-absorbed hits show no CA and no vignette pulse (05 §2).
+        if (!p || p.amount <= 0 || p.blocked) return;
+        this.aberration = Math.max(this.aberration, PHOTOSENSITIVITY.CA_MAX);
+        if (this.flashGranted("VIGNETTE", 0.4, 1)) this.damagePulse = 1;
       })
     );
     this._tracker.add(
       this.broker.subscribe(GameEvent.WEAVER_DAMAGED, () => {
-        this.aberration = Math.max(this.aberration, 25);
+        this.aberration = Math.max(this.aberration, PHOTOSENSITIVITY.CA_MAX * 0.6);
       })
     );
     this._tracker.add(
@@ -274,9 +290,11 @@ export class RenderSystem implements ISystem {
       this.broker.subscribe(GameEvent.PLAYER_STATE_CHANGE, (payload) => {
         if (payload.state === "LAUNCHING" && payload.launchPower !== undefined) {
           if (payload.launchPower >= 0.72) {
-            this.aberration = Math.max(this.aberration, 20 * payload.launchPower);
+            this.aberration = Math.max(this.aberration, PHOTOSENSITIVITY.CA_MAX * 0.5 * payload.launchPower);
           }
-          this.launchKick = Math.max(this.launchKick, payload.launchPower);
+          if (this.flashGranted("EXPOSURE", 1, payload.launchPower)) {
+            this.launchKick = Math.max(this.launchKick, payload.launchPower);
+          }
         }
       })
     );
@@ -292,7 +310,7 @@ export class RenderSystem implements ISystem {
 
   public update(dt: number): void {
     this.time += dt;
-    this.aberration = Math.max(0, this.aberration - dt * 110);
+    this.aberration = Math.max(0, this.aberration - dt * PHOTOSENSITIVITY.CA_MAX * 2.5);
     this.damagePulse = Math.max(0, this.damagePulse - dt * 2.4);
     this.launchKick = Math.max(0, this.launchKick - dt * 3.0);
   }
@@ -311,7 +329,7 @@ export class RenderSystem implements ISystem {
       if (ip.colorCurves) {
         ip.colorCurves.globalSaturation = 12 - this.damagePulse * 60 + strain * 10;
       }
-      ip.exposure = 1.22 + this.launchKick * 0.18;
+      ip.exposure = 1.22 + this.launchKick * PHOTOSENSITIVITY.EXPOSURE_KICK_MAX;
       this.pipeline.chromaticAberration.aberrationAmount = this.aberration;
     }
     if (this.atmosphere) {

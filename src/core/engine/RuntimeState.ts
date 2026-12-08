@@ -85,14 +85,6 @@ export class RuntimeState {
    */
   public gameFinished: boolean = false;
 
-  /**
-   * @deprecated INT: remove. The effective sim scale this tick
-   * (0 while frozen); read `clock.simScale` instead.
-   */
-  public get activeTimeScale(): number {
-    return this.clock.simScale;
-  }
-
   /** @deprecated INT: remove (03 E8: escalation reads the encounter phase). */
   public get activeProfile(): ArenaProfile {
     const factor = Math.min(1.0, this.altitude / 1000.0);

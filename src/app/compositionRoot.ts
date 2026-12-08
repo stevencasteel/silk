@@ -153,6 +153,7 @@ export class CompositionRoot {
 
     // RenderSystem first: its constructor creates the Babylon engine and scene.
     const renderSystem = new RenderSystem(canvas, visualRegistry, broker);
+    renderSystem.setFlashLimiter(() => services.flash);
     const installCtx: InstallContext = { context, canvas, renderSystem };
 
     // Installer order (07 §4.10). Execution order comes from SystemSlots,
