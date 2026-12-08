@@ -1,8 +1,15 @@
+/**
+ * Velocity easing for the Weaver (owner WP2). It no longer eases vel.x toward
+ * +patrolSpeed (03 §3.2 movement fix): during PATROL the sweep owns vel.x;
+ * otherwise attack states either write the velocity directly (moveAccel 0:
+ * thrusts, descents, falls) or ask for easing toward desiredVelocity.
+ * Shots and shakes are no longer requested through this component.
+ */
 import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
 import { SystemContext } from "../../core/engine/SystemContext";
 import { WeaverAIComponent, KinematicVelocityComponent } from "../../core/ecs/Components";
-import { GameEvent } from "../../core/events/GameEvents";
+import { WEAVER_MOTION } from "../../core/config/weaverAttacks";
 
 export class WeaverActionSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
@@ -10,51 +17,22 @@ export class WeaverActionSystem implements ISystem {
   constructor(private context: SystemContext) {}
 
   public update(dt: number): void {
-    const aiStore = this.context.stores.get<WeaverAIComponent>("weaverAI");
-    const velocityStore = this.context.stores.get<KinematicVelocityComponent>("velocity");
-
-    const wId = this.context.refs.weaver;
-    const ai = aiStore.get(wId);
-    const vel = velocityStore.get(wId);
-
+    const id = this.context.refs.weaver;
+    const ai = this.context.stores.get<WeaverAIComponent>("weaverAI").get(id);
+    const vel = this.context.stores.get<KinematicVelocityComponent>("velocity").get(id);
     if (!ai || !vel) return;
-
-    if (this.context.runtime.tetherDamagePauseTimer > 0) {
-      vel.x = 0;
+    if (ai.sweepActive) {
       vel.y = 0;
-      ai.desiredVelocityX = 0;
-      ai.desiredVelocityY = 0;
       return;
     }
-
-    const accelRate = 12.0;
-    const lerpFactor = 1.0 - Math.exp(-dt * accelRate);
-    vel.x += (ai.desiredVelocityX - vel.x) * lerpFactor;
-    vel.y += (ai.desiredVelocityY - vel.y) * lerpFactor;
-
-    if (
-      ai.shootRequested &&
-      ai.shootOriginX !== undefined &&
-      ai.shootOriginY !== undefined &&
-      ai.shootTargetX !== undefined &&
-      ai.shootTargetY !== undefined
-    ) {
-      this.context.broker.publish(GameEvent.WEAVER_SHOOT, {
-        x: ai.shootOriginX,
-        y: ai.shootOriginY,
-        tx: ai.shootTargetX,
-        ty: ai.shootTargetY,
-        isRelease: ai.shootIsRelease
-      });
-      ai.shootRequested = false;
+    const accel = ai.moveAccel ?? WEAVER_MOTION.ACCEL;
+    if (accel <= 0) {
+      vel.x = ai.desiredVelocityX;
+      vel.y = ai.desiredVelocityY;
+      return;
     }
-
-    if (ai.shakeRequested && ai.shakeAmplitude !== undefined && ai.shakeDuration !== undefined) {
-      this.context.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-        amplitude: ai.shakeAmplitude,
-        duration: ai.shakeDuration
-      });
-      ai.shakeRequested = false;
-    }
+    const k = 1.0 - Math.exp(-dt * accel);
+    vel.x += (ai.desiredVelocityX - vel.x) * k;
+    vel.y += (ai.desiredVelocityY - vel.y) * k;
   }
 }

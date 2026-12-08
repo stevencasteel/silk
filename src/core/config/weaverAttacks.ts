@@ -33,3 +33,115 @@ export const WEAVER_DECKS = {
   UNLOCK: { 'P1-b': 0.25, 'P2-d': 0.5 },
   BAG_NO_REPEAT: true,
 } as const;
+
+// ---------------------------------------------------------------------------
+// WP2 additions (T5: new keys live in this module, never in ArenaConfig.ts).
+// Values not in 03 are marked "WP2" and documented next to the key.
+// ---------------------------------------------------------------------------
+
+/** Cut line (07 WP2): WEB_RAIN and FAN5 can be switched off; P3 decks then drop P3-b / P3-c. */
+export const WEAVER_ATTACK_FLAGS = {
+  WEB_RAIN: true,
+  FAN5: true,
+} as const;
+
+/** Body motion and arena geometry the Weaver moves in (03 §3.1, §5). */
+export const WEAVER_MOTION = {
+  BODY_RADIUS: 4.4,
+  SPINNERET_RADIUS: 1.1,
+  CEILING_Y: 34,
+  /** Body x clamp on the ceiling (03 §3.1: 14.2 − 4.4). */
+  BODY_X_CLAMP: 9.8,
+  /** Body centre x at which the body touches a shaft wall (play half-width 15 − 4.4). */
+  WALL_CONTACT_X: 10.6,
+  /** Wall-grip x of the cocoon (03 §3.1). */
+  COCOON_WALL_X: 14.2,
+  PLAYER_RADIUS: 0.4,
+  /** WP2: the body never goes lower than the visible bottom edge plus its radius. */
+  FLOOR_MARGIN: 4.4,
+  /** WP2: intro parking height (03 §6.1 descends 44 → 34). */
+  INTRO_PARK_Y: 44,
+  /** WP2: halo height for WEB_RAIN (ceiling + WEB_RAIN.CLIMB) and the "Lights Out" retreat (+6). */
+  HALO_RETREAT_ADD: 6,
+  /** Velocity easing toward the desired velocity (1/s); attack states snap instead. */
+  ACCEL: 12,
+  /** Seek speeds (u/s): walking to a column, climbing to the ceiling. */
+  WALK_MIN_SPEED: 9,
+  RETURN_SPEED: 12,
+  /** Sweep wall-hold timer when not given by the phase table. */
+  DEFAULT_HOLD: 0.22,
+  /** ONBOARD passive patrol multiplier (07 WP3: patrol ×0.5). */
+  PASSIVE_PATROL_MULT: 0.5,
+  /** Contact immunity after a strike hits the attacking body (03 §4.1 ACTIVE: REBOUND 0.35 s). */
+  REBOUND_IMMUNITY: 0.35,
+  /** Phase-change fallback: if EncounterFlow (WP3) has not announced a crossed phase after this long, the Weaver starts it itself. */
+  PHASE_EVENT_GRACE: 0.3,
+  /** A queued reaction (punish shot, glance shockwave) is dropped if it cannot start within this window. */
+  REACTION_EXPIRY: { PUNISH: 1.5, GLANCE: 0.6, PROXIMITY: 0.6 },
+  /** A shot slot waits this long for the 12 u minimum range before it turns into a DROP (or is skipped). */
+  SHOT_RANGE_WAIT: 1.5,
+  /** Max time a fired shot keeps its attack open in the ledger. */
+  SHOT_RESOLVE_MAX: 4.0,
+  /** BRACED callout at most this often (s). */
+  BRACED_COOLDOWN: 3.0,
+  /** EXPOSED_TIP callout for the first N windows of a run (WP8 retires after 3 per profile). */
+  EXPOSED_TIP_RUNS: 3,
+  /** Visible screen bottom fallback when the camera readout is not filled yet. */
+  CAMERA_Y_FALLBACK: 14,
+  CAMERA_HALF_H_FALLBACK: 26,
+} as const;
+
+/** Death and defeat choreography, boss side (03 §6.4–6.5; times in real seconds). */
+export const WEAVER_DEATH_MOTION = {
+  CONVULSE_AT: 0.25,
+  LEGS_FAIL_AT: 1.25,
+  FALL_AT: 2.45,
+  /** Stop falling once this far below the visible bottom edge. */
+  PARK_BELOW: 14,
+  SHUDDER_HZ: 2.4,
+  SHUDDER_AMP: 0.05,
+  DEFEAT_GATHER_AT: 0.92,
+  DEFEAT_WRAP_AT: 2.6,
+  /** The cocoon is reeled up to within this rope length of the spinneret. */
+  DEFEAT_REEL_MIN: 1.2,
+  /** The Weaver lifts into the Halo while wrapping. */
+  DEFEAT_LIFT: 4,
+} as const;
+
+/** Projectiles (03 §5.1, 02 §3.5). Replaces WEAVER_AI_TUNING.SHOOT (DEAD KEY). */
+export const WEAVER_SHOTS = {
+  POOL_SIZE: 28,
+  GAUZE_DIAMETER: 1.8,
+  THORN_DIAMETER: 1.944,
+  THORN_CORE_DIAMETER: 1.0,
+  BARB_COUNT: 6,
+  BARB_LENGTH: 0.7,
+  /** Collision radius used by CollisionResolutionSystem (r 0.9). */
+  RADIUS: 0.9,
+  MAX_LIFE: 8.0,
+  OFFSCREEN_MIN_Y: -40,
+  OFFSCREEN_MAX_Y: 48,
+  THORN_SPIN_REV_S: 1.0,
+  THORN_BREATHE_HZ: 1.5,
+  THORN_BREATHE_AMP: 0.1,
+  GAUZE_WOBBLE_HZ: 1.5,
+  GAUZE_WOBBLE_AMP: 0.06,
+  THORN_CORE_EMISSIVE: 2.5,
+  THORN_CORE_STUCK_EMISSIVE: 1.0,
+  CHARGE_EMISSIVE: 2.0,
+  DISSOLVE_TIME: 0.3,
+  STUCK_THORN_FADE: 0.5,
+  /** Knockback on a thornweb hit along the shot direction. */
+  THORN_KNOCKBACK: 22,
+  /** Gauze push on a fresh trap / on an added layer. */
+  GAUZE_PUSH: 30,
+  GAUZE_PUSH_STACK: 24,
+  /** Tether slack added by a fresh trap / an added layer (existing web-trap feel). */
+  TRAP_SLACK: 6.0,
+  TRAP_SLACK_STACK: 3.6,
+  /** Struggle presses required: base + (mass − 1) × per-layer. */
+  ESCAPE_BASE: 5,
+  ESCAPE_PER_LAYER: 3,
+  /** WEB_RAIN drops start this far above the ceiling line. */
+  RAIN_SPAWN_ADD_Y: 6,
+} as const;

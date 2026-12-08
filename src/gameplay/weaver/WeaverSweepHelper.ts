@@ -1,49 +1,43 @@
+/**
+ * Ceiling sweep (03 §3.2): SWEEP at the phase's patrol speed, HOLD at a wall
+ * (the core loop's crit window), LAUNCH back with a short burst. The sweep
+ * owns vel.x only while `WeaverAIComponent.sweepActive` is set (PATROL);
+ * attack states own velocity otherwise, and the sweep resumes from the
+ * current x afterwards.
+ */
 import {
   WeaverSweepComponent,
-  HealthComponent,
   KinematicVelocityComponent,
   TransformComponent
 } from "../../core/ecs/Components";
-import { WEAVER_AI_TUNING } from "../../core/engine/ArenaConfig";
 
 export class WeaverSweepHelper {
   public static updateSweepPhase(
     dt: number,
     sweep: WeaverSweepComponent,
-    health: HealthComponent | undefined,
+    speed: number,
     vel: KinematicVelocityComponent,
     trans: TransformComponent
   ): void {
-    const isBerserk = health
-      ? health.current < health.max * WEAVER_AI_TUNING.BERSERK_HP_THRESHOLD
-      : false;
-    const sweepSpeed = isBerserk
-      ? WEAVER_AI_TUNING.PATROL.SPEED_BERSERK
-      : WEAVER_AI_TUNING.PATROL.SPEED_NORMAL;
-
     if (sweep.phase === "SWEEP") {
-      vel.x = sweep.direction * sweepSpeed;
+      vel.x = sweep.direction * speed;
     } else if (sweep.phase === "LAUNCH") {
-      const targetVel = sweep.direction * sweepSpeed;
-      vel.x = vel.x + (targetVel - vel.x) * 5.0 * dt;
-
-      const currentSpeed = Math.abs(vel.x);
-      if (currentSpeed <= sweepSpeed * 1.05) {
+      const targetVel = sweep.direction * speed;
+      vel.x = vel.x + (targetVel - vel.x) * Math.min(1, 5.0 * dt);
+      if (Math.abs(vel.x) <= speed * 1.05) {
         sweep.phase = "SWEEP";
-        vel.x = sweep.direction * sweepSpeed;
+        vel.x = targetVel;
       }
-    } else if (sweep.phase === "HOLD") {
+    } else {
       sweep.timer -= dt;
       vel.x = 0;
-
       if (sweep.timer <= 0) {
         sweep.phase = "LAUNCH";
-        vel.x = sweep.direction * sweepSpeed * 2.0;
-
+        vel.x = sweep.direction * speed * 2.0;
         if (trans.scaleVelX !== undefined) {
           trans.scaleVelX += 4.5;
-          trans.scaleVelY! += -3.5;
-          trans.scaleVelZ! += -3.5;
+          trans.scaleVelY = (trans.scaleVelY ?? 0) - 3.5;
+          trans.scaleVelZ = (trans.scaleVelZ ?? 0) - 3.5;
         }
       }
     }
@@ -53,17 +47,17 @@ export class WeaverSweepHelper {
     sweep: WeaverSweepComponent,
     vel: KinematicVelocityComponent,
     trans: TransformComponent,
-    hitWallNormal: number
+    wallNormal: number,
+    hold: number
   ): void {
     sweep.phase = "HOLD";
-    sweep.timer = 0.22;
-    sweep.direction = hitWallNormal;
+    sweep.timer = hold;
+    sweep.direction = wallNormal;
     vel.x = 0;
-
     if (trans.scaleVelX !== undefined) {
       trans.scaleVelX += -3.5;
-      trans.scaleVelY! += 2.5;
-      trans.scaleVelZ! += 2.5;
+      trans.scaleVelY = (trans.scaleVelY ?? 0) + 2.5;
+      trans.scaleVelZ = (trans.scaleVelZ ?? 0) + 2.5;
     }
   }
 }
