@@ -178,7 +178,7 @@ export class AttackResolverSystem implements ISystem, IInitializable, IDisposabl
       speed = a.speed;
       vel.x = a.dirX * a.speed;
       vel.y = a.dirY * a.speed;
-      const wasThorn = pc.isRed === true || (pc as ProjectileComponent & { variant?: string }).variant === "THORNWEB";
+      const wasThorn = pc.variant === "THORNWEB";
       ctx.broker.publish(GameEvent.WEB_SHREDDED, { projectileId: id, x: pt.x, y: pt.y, wasThorn });
       this.controller.callout("SHREDDED");
     }

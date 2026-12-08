@@ -921,7 +921,7 @@ export class PacingDirector implements ISystem {
   }
 
   private visitProjectile(id: number, p: ProjectileComponent): void {
-    if (!p.isActive || p.isStuck || !p.isRed) return;
+    if (!p.isActive || p.isStuck || p.variant !== "THORNWEB") return;
     const t = this.context.stores.get<TransformComponent>("transform").get(id);
     if (!t) return;
     const dx = t.x - this.playerX;
