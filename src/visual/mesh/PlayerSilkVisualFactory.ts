@@ -1,7 +1,41 @@
-import { applyProceduralTextures, removeMeshFromShadows } from "../../core/utils/EngineUtils";
-import { ARENA_CONFIG, VISUAL_JUICE_CONFIG } from "../../core/engine/ArenaConfig";
+/**
+ * Player cocoon: "spun silk, a living thing" (02 §7.1). Owner: WP7.
+ *
+ * - Spindle-shaped silk shell (PEARL, sheen, anisotropy along the wrap,
+ *   PEARL × 0.08 inner candle emissive) with a RimPlugin whose colour the
+ *   dressing system drives from `POWER_VISUALS[attackReadout.power]`.
+ * - Exactly three wound bands, seeded from SILK_SEED (no Math.random), tilted
+ *   ±8°, replacing the old 30 random tori.
+ * - A silk knot at the crown where the thread ties on.
+ * - The ARC strike trail (05 §7.6): 0.5 u, ~0.12 s, emissive 3.5, glow.
+ *
+ * Textures: a neutral procedural weave is generated once (works with
+ * `public/textures/` empty); the dressing system swaps in authored T09 via
+ * `services.textures` when present (02 D19 tint rule either way).
+ *
+ * The signature is frozen (EntityAssembler is WP1's).
+ */
 import * as BABYLON from "@babylonjs/core";
+import { applyProceduralTextures, removeMeshFromShadows } from "../../core/utils/EngineUtils";
 import { ProceduralTextureGenerator } from "../scene/ProceduralTextureGenerator";
+import { ACTOR_MATERIALS, ACTOR_TEXTURE, COCOON_SHAPE } from "../../core/config/actors";
+import { SIGNAL_EMISSIVE, palLinear, palLinearScaled } from "../../core/engine/Palette";
+import { SeededRng } from "../../core/utils/SeededRng";
+import { markGlow, markSignal, SignalRole } from "../meshMeta";
+import { RimPlugin } from "../materials/RimPlugin";
+
+/** What the dressing system needs, cached on `pMesh.metadata.cocoon` (no per-frame lookups). */
+export interface CocoonParts {
+  shellMat: BABYLON.PBRMaterial;
+  bandMat: BABYLON.PBRMaterial;
+  shellRim: RimPlugin;
+  bandRim: RimPlugin;
+  trail: BABYLON.TrailMesh;
+  trailMat: BABYLON.PBRMaterial;
+  shell: BABYLON.Mesh;
+}
+
+const SILK = ACTOR_MATERIALS.PLAYER_SILK;
 
 export async function createPlayerVisualMesh(
   scene: BABYLON.Scene,
@@ -9,42 +43,51 @@ export async function createPlayerVisualMesh(
   radius: number,
   subdivisions: number
 ): Promise<BABYLON.Mesh> {
-  const pMesh = BABYLON.MeshBuilder.CreateCapsule(
-    "playerVisual",
-    {
-      height,
-      radius,
-      subdivisions
-    },
-    scene
-  );
-
-  const pc = ARENA_CONFIG.ENTITY_COLORS.PLAYER_ALBEDO;
-  const pMat = new BABYLON.PBRMaterial("playerMat", scene);
-  pMat.albedoColor = new BABYLON.Color3(pc.r, pc.g, pc.b);
-  pMat.metallic = VISUAL_JUICE_CONFIG.MATERIALS.PLAYER.METALLIC;
-  pMat.roughness = VISUAL_JUICE_CONFIG.MATERIALS.PLAYER.ROUGHNESS;
-  pMat.sheen.isEnabled = true;
-  pMat.sheen.intensity = VISUAL_JUICE_CONFIG.MATERIALS.PLAYER.SHEEN_INTENSITY;
-  pMat.sheen.roughness = VISUAL_JUICE_CONFIG.MATERIALS.PLAYER.SHEEN_ROUGHNESS;
-  const psc = ARENA_CONFIG.ENTITY_COLORS.PLAYER_SHEEN;
-  pMat.sheen.color = new BABYLON.Color3(psc.r, psc.g, psc.b);
-  pMesh.material = pMat;
-
+  const pMesh = BABYLON.MeshBuilder.CreateCapsule("playerVisual", { height, radius, subdivisions }, scene);
   await decoratePlayerSilkVisual(scene, pMesh, height, radius);
-
-  const trail = new BABYLON.TrailMesh("playerTrail", pMesh, scene, radius * 1.2, 45, true);
-  const trailMat = new BABYLON.StandardMaterial("playerTrailMat", scene);
-  const launchEmissive = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_LAUNCH;
-  trailMat.emissiveColor = new BABYLON.Color3(launchEmissive.R, launchEmissive.G, launchEmissive.B);
-  trailMat.disableLighting = true;
-  trailMat.alpha = 0.0; 
-  trail.material = trailMat;
-  
-  if (!pMesh.metadata) pMesh.metadata = {};
-  pMesh.metadata.trailMesh = trail;
-
   return pMesh;
+}
+
+function tintFor(mat: BABYLON.PBRMaterial): void {
+  palLinear(SILK.albedo, mat.albedoColor);
+  mat.albedoColor.scaleInPlace(1 / ACTOR_TEXTURE.PROC_NEUTRAL_LUMA);
+}
+
+function silkMaterial(name: string, scene: BABYLON.Scene, anisoDir: BABYLON.Vector2): BABYLON.PBRMaterial {
+  const mat = new BABYLON.PBRMaterial(name, scene);
+  tintFor(mat);
+  // ORM texture carries metal/roughness; scalars stay 1 (multipliers).
+  mat.metallic = 1;
+  mat.roughness = 1;
+  mat.sheen.isEnabled = true;
+  palLinear(SILK.sheen.token, mat.sheen.color);
+  mat.sheen.intensity = SILK.sheen.intensity;
+  mat.sheen.roughness = SILK.sheen.roughness;
+  mat.sheen.albedoScaling = SILK.sheen.albedoScaling;
+  mat.anisotropy.isEnabled = true;
+  mat.anisotropy.intensity = SILK.anisotropy.intensity;
+  mat.anisotropy.direction.copyFrom(anisoDir);
+  palLinearScaled(SILK.emissive.token, SIGNAL_EMISSIVE.PLAYER_BASE, mat.emissiveColor);
+  mat.enableSpecularAntiAliasing = true;
+  mat.forceIrradianceInFragment = true;
+  return mat;
+}
+
+/** Spindle taper: radius × (1 − (1 − TAPER) |t|^BULGE_POW), t = y / half height. */
+function taperSpindle(mesh: BABYLON.Mesh, halfH: number): void {
+  const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  const idx = mesh.getIndices();
+  if (!pos || !idx) return;
+  for (let i = 0; i < pos.length; i += 3) {
+    const t = Math.min(1, Math.abs(pos[i + 1]) / halfH);
+    const k = 1 - (1 - COCOON_SHAPE.TAPER) * Math.pow(t, COCOON_SHAPE.BULGE_POW);
+    pos[i] *= k;
+    pos[i + 2] *= k;
+  }
+  const normals: number[] = [];
+  BABYLON.VertexData.ComputeNormals(pos, idx, normals);
+  mesh.setVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+  mesh.setVerticesData(BABYLON.VertexBuffer.NormalKind, normals);
 }
 
 export async function decoratePlayerSilkVisual(
@@ -54,170 +97,106 @@ export async function decoratePlayerSilkVisual(
   radius: number
 ): Promise<void> {
   pMesh.isVisible = false;
-
-  const childMeshes = pMesh.getChildMeshes();
-  for (let i = 0; i < childMeshes.length; i++) {
-    childMeshes[i].dispose();
-  }
-
+  const old = pMesh.getChildMeshes();
+  for (let i = 0; i < old.length; i++) old[i].dispose();
   removeMeshFromShadows(pMesh, scene);
 
-  const innerBody = BABYLON.MeshBuilder.CreateCapsule(
-    "player_inner_body",
-    {
-      height: height * 0.75,
-      radius: radius * 0.65,
-      subdivisions: 3
-    },
-    scene
-  );
-  innerBody.position.set(0, 0, 0);
-  const innerMat = new BABYLON.PBRMaterial("playerInnerMat", scene);
-  innerMat.albedoColor = new BABYLON.Color3(0.04, 0.01, 0.08);
-  innerMat.roughness = 0.95;
-  innerMat.metallic = 0.05;
-  innerBody.material = innerMat;
-  innerBody.parent = pMesh;
+  const shellMat = silkMaterial("playerSilkMat", scene, new BABYLON.Vector2(1, 0));
+  const bandMat = silkMaterial("playerBandMat", scene, new BABYLON.Vector2(1, 0));
+  // Bands are the freshest silk: a touch brighter and glossier than the shell.
+  bandMat.sheen.intensity = Math.min(1, SILK.sheen.intensity * 1.3);
 
-  const cocoonShell = BABYLON.MeshBuilder.CreateCapsule(
-    "player_cocoon_shell",
-    {
-      height: height * 0.95,
-      radius: radius * 0.95,
-      subdivisions: 3
-    },
-    scene
-  );
-  cocoonShell.position.set(0, 0, 0);
-
-  const textureGen = new ProceduralTextureGenerator();
-
-  // Silk is a dielectric fibre: its look is a soft sheen plus long, stretched
-  // highlights running along the threads (anisotropic specular).
-  const silkMat = new BABYLON.PBRMaterial("playerSilkMat", scene);
-  // Scalars are 1: the ORM texture carries the real metal/roughness values.
-  silkMat.metallic = 1.0;
-  silkMat.roughness = 1.0;
-  silkMat.albedoColor = new BABYLON.Color3(0.92, 0.92, 1.0);
-  silkMat.anisotropy.isEnabled = true;
-  silkMat.anisotropy.intensity = 0.85;
-  silkMat.anisotropy.direction = new BABYLON.Vector2(0, 1);
-
-  const bandMat = new BABYLON.PBRMaterial("playerBandMat", scene);
-  bandMat.metallic = 1.0;
-  bandMat.roughness = 1.0;
-  bandMat.albedoColor = new BABYLON.Color3(1.0, 1.0, 1.0);
-  bandMat.anisotropy.isEnabled = true;
-  bandMat.anisotropy.intensity = 0.9;
-  bandMat.anisotropy.direction = new BABYLON.Vector2(1, 0);
-
+  const gen = new ProceduralTextureGenerator();
+  const neutral = BABYLON.Color3.White();
   await Promise.all([
-    applyProceduralTextures(textureGen, "silkFiber", scene, silkMat, {
-      resolution: 512,
-      noiseScale: 40.0,
-      bumpStrength: 3.2,
-      baseColor: new BABYLON.Color3(0.95, 0.95, 1.0),
-      roughnessMin: 0.32,
-      roughnessMax: 0.5,
-      metallic: 0.04
+    applyProceduralTextures(gen, "wp7SilkWeave", scene, shellMat, {
+      resolution: 512, noiseScale: 40, bumpStrength: 2.6, baseColor: neutral,
+      roughnessMin: SILK.roughness - 0.05, roughnessMax: SILK.roughness + 0.1, metallic: SILK.metallic,
+      ridgeStrength: 0.22, ridgeScale: 2.4, ridgeDirectionX: 1, ridgeDirectionY: 0.12, colorVariation: 0.08
     }),
-    applyProceduralTextures(textureGen, "silkBand", scene, bandMat, {
-      resolution: 256,
-      noiseScale: 30.0,
-      bumpStrength: 2.8,
-      baseColor: new BABYLON.Color3(1.0, 1.0, 1.0),
-      roughnessMin: 0.2,
-      roughnessMax: 0.32,
-      metallic: 0.08
+    applyProceduralTextures(gen, "wp7SilkBand", scene, bandMat, {
+      resolution: 256, noiseScale: 30, bumpStrength: 2.2, baseColor: neutral,
+      roughnessMin: SILK.roughness - 0.1, roughnessMax: SILK.roughness, metallic: SILK.metallic,
+      ridgeStrength: 0.3, ridgeScale: 3.2, ridgeDirectionX: 1, ridgeDirectionY: 0, colorVariation: 0.05
     })
   ]);
 
-  silkMat.sheen.isEnabled = true;
-  silkMat.sheen.intensity = 0.8;
-  silkMat.sheen.roughness = 0.35;
-  silkMat.sheen.color = new BABYLON.Color3(0.9, 0.85, 1.0);
-  silkMat.emissiveColor = new BABYLON.Color3(0.1, 0.0, 0.2);
-  silkMat.enableSpecularAntiAliasing = true;
-  silkMat.forceIrradianceInFragment = true;
+  const shellRim = new RimPlugin(shellMat);
+  shellRim.power = SILK.rim.power;
+  const bandRim = new RimPlugin(bandMat);
+  bandRim.power = SILK.rim.power;
 
-  cocoonShell.material = silkMat;
-  cocoonShell.parent = pMesh;
+  // ---- shell -----------------------------------------------------------------
+  const shell = BABYLON.MeshBuilder.CreateCapsule(
+    "player_cocoon_shell",
+    { height: height * 0.96, radius: radius * 1.02, subdivisions: 6, tessellation: 24, capSubdivisions: 8 },
+    scene
+  );
+  taperSpindle(shell, height * 0.48);
+  shell.material = shellMat;
+  shell.parent = pMesh;
+  markGlow(shell, SILK.glow);
+  markSignal(shell, SignalRole.PLAYER);
 
-  bandMat.sheen.isEnabled = true;
-  bandMat.sheen.intensity = 0.85;
-  bandMat.enableSpecularAntiAliasing = true;
-  bandMat.forceIrradianceInFragment = true;
-
-  const spiralCount = 14;
-  for (let i = 0; i < spiralCount; i++) {
-    const t = i / (spiralCount - 1);
-    const bandY = (t - 0.5) * height * 0.8;
-    const bandRadius = radius * (0.95 + Math.sin(t * Math.PI) * 0.12);
-
+  // ---- three seeded wound bands (02 §7.1) ----------------------------------------
+  const rng = new SeededRng().fork("cocoon-bands");
+  const halfH = height * 0.48;
+  const tilt = (COCOON_SHAPE.BAND_TILT_DEG * Math.PI) / 180;
+  for (let i = 0; i < SILK.woundBands.count; i++) {
+    const at = SILK.woundBands.at[i];
+    const y = (at - 0.5) * 2 * halfH;
+    const t = Math.min(1, Math.abs(y) / halfH);
+    const r = radius * 1.02 * (1 - (1 - COCOON_SHAPE.TAPER) * Math.pow(t, COCOON_SHAPE.BULGE_POW));
     const band = BABYLON.MeshBuilder.CreateTorus(
-      `player_spiral_band_${i}`,
-      {
-        diameter: bandRadius * 2.0,
-        thickness: radius * (0.08 + Math.random() * 0.12),
-        tessellation: 12
-      },
+      `player_wound_band_${i}`,
+      { diameter: r * 2 * COCOON_SHAPE.BAND_PUFF, thickness: SILK.woundBands.radius * 2, tessellation: 32 },
       scene
     );
-    band.position.set(0, bandY, 0);
-    band.rotation.x = 0.4 + Math.sin(i * 1.9) * 0.35;
-    band.rotation.y = i * (Math.PI / 4) + Math.cos(i * 1.1) * 0.2;
-    band.rotation.z = 0.2 + Math.sin(i * 2.7) * 0.25;
+    band.position.set(0, y, 0);
+    const axis = rng.range(0, Math.PI * 2);
+    const amount = rng.jitter(tilt);
+    band.rotation.set(Math.cos(axis) * amount, rng.range(0, Math.PI), Math.sin(axis) * amount);
     band.material = bandMat;
     band.parent = pMesh;
+    markGlow(band, SILK.glow);
   }
 
-  const crossCount = 10;
-  for (let i = 0; i < crossCount; i++) {
-    const t = i / (crossCount - 1);
-    const bandY = (t - 0.5) * height * 0.75;
-    const bandRadius = radius * (1.0 + Math.sin(t * Math.PI) * 0.08);
+  // ---- crown knot (where the thread ties on) -------------------------------------
+  const knot = BABYLON.MeshBuilder.CreateSphere(
+    "player_knot",
+    { diameterX: COCOON_SHAPE.KNOT_R * 2.4, diameterY: COCOON_SHAPE.KNOT_R * 1.8, diameterZ: COCOON_SHAPE.KNOT_R * 2.4, segments: 10 },
+    scene
+  );
+  knot.position.set(0, halfH * (1 - 0.05), 0);
+  knot.material = bandMat;
+  knot.parent = pMesh;
 
-    const band = BABYLON.MeshBuilder.CreateTorus(
-      `player_cross_band_${i}`,
-      {
-        diameter: bandRadius * 1.95,
-        thickness: radius * (0.06 + Math.random() * 0.08),
-        tessellation: 12
-      },
-      scene
-    );
-    band.position.set(0, bandY, 0);
-    band.rotation.x = -0.4 - Math.cos(i * 2.1) * 0.35;
-    band.rotation.y = -i * (Math.PI / 3) + Math.sin(i * 1.4) * 0.2;
-    band.rotation.z = -0.2 - Math.cos(i * 1.8) * 0.25;
-    band.material = bandMat;
-    band.parent = pMesh;
-  }
+  // ---- ARC strike trail (05 §7.6) -------------------------------------------------
+  const trail = new BABYLON.TrailMesh("playerTrail", pMesh, scene, COCOON_SHAPE.TRAIL.DIAMETER, COCOON_SHAPE.TRAIL.SEGMENTS, true);
+  const trailMat = new BABYLON.PBRMaterial("playerTrailMat", scene);
+  trailMat.albedoColor.set(0, 0, 0);
+  trailMat.metallic = 0;
+  trailMat.roughness = 1;
+  palLinear("ARC", trailMat.emissiveColor);
+  trailMat.emissiveIntensity = COCOON_SHAPE.TRAIL.EMISSIVE;
+  trailMat.disableLighting = true;
+  trailMat.alpha = 0;
+  trailMat.backFaceCulling = false;
+  trail.material = trailMat;
+  trail.isPickable = false;
+  markGlow(trail, 1);
 
-  const knotCount = 6;
-  for (let i = 0; i < knotCount; i++) {
-    const t = i / (knotCount - 1);
-    const bandY = (t - 0.5) * height * 0.65;
-    const bandRadius = radius * (1.02 + Math.sin(t * Math.PI) * 0.05);
+  const children = pMesh.getChildMeshes();
+  for (let i = 0; i < children.length; i++) children[i].receiveShadows = true;
 
-    const band = BABYLON.MeshBuilder.CreateTorus(
-      `player_knot_band_${i}`,
-      {
-        diameter: bandRadius * 2.05,
-        thickness: radius * (0.14 + Math.random() * 0.06),
-        tessellation: 10
-      },
-      scene
-    );
-    band.position.set(0, bandY, 0);
-    band.rotation.x = 0.05 + Math.sin(i * 3.7) * 0.05;
-    band.rotation.y = Math.cos(i * 2.8) * 0.15;
-    band.rotation.z = Math.sin(i * 1.5) * 0.05;
-    band.material = bandMat;
-    band.parent = pMesh;
-  }
+  const parts: CocoonParts = { shellMat, bandMat, shellRim, bandRim, trail, trailMat, shell };
+  if (!pMesh.metadata || typeof pMesh.metadata !== "object") pMesh.metadata = {};
+  pMesh.metadata.trailMesh = trail;
+  pMesh.metadata.cocoon = parts;
+}
 
-  pMesh.getChildMeshes().forEach((mesh) => {
-    mesh.receiveShadows = true;
-  });
+/** Cached cocoon parts on the player root (null before the factory ran). */
+export function cocoonPartsOf(node: BABYLON.Node | null): CocoonParts | null {
+  const meta = node?.metadata as { cocoon?: CocoonParts } | null | undefined;
+  return meta?.cocoon ?? null;
 }
