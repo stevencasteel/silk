@@ -299,7 +299,7 @@ export class VisualStateDressingSystem implements ISystem {
       wTrans.scaleY = this.wsy.x;
       wTrans.scaleZ = this.wsz.x;
       springStep(this.roll, cosmetic.rotationAngle, dt, cosmetic.springStiffness * 0.6, cosmetic.springDamping);
-      springStep(this.wobble, cosmetic.wobbleAngle ?? 0, dt, cosmetic.springStiffness * 0.8, cosmetic.springDamping);
+      springStep(this.wobble, cosmetic.wobbleAngle ?? 0, dt, cosmetic.springStiffness * WEAVER_BODY.WOBBLE_K, cosmetic.springDamping);
       cosmetic.currentRoll = this.roll.x;
       cosmetic.rollVel = this.roll.v;
       cosmetic.currentWobble = this.wobble.x;
@@ -325,7 +325,7 @@ export class VisualStateDressingSystem implements ISystem {
     parts.abdomen.position.y = this.baseY.abd + bob * 1.4;
     parts.cephalothorax.position.y = this.baseY.ceph + bob * 0.6;
     parts.head.rotation.z = -sway * 1.4;
-    parts.head.position.y = this.baseY.head + bob * 0.8;
+    parts.head.position.y = this.baseY.head + bob * 0.75;
 
     // ---- EXPOSED mix -----------------------------------------------------------------
     const exposed = v.state === WeaverVisualState.EXPOSED;

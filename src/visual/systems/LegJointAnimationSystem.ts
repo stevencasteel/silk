@@ -238,7 +238,7 @@ export class LegJointAnimationSystem implements ISystem {
       const sideSign = meta.sideSign;
       if (r.failed) {
         // Let go: the leg hangs, curled slightly.
-        this._targetLocal.set(sideSign * meta.coxaLength * 0.35, -(meta.coxaLength + meta.tibiaLength) * 0.8, 0);
+        this._targetLocal.set(sideSign * meta.coxaLength * 0.35, -(meta.coxaLength + meta.tibiaLength) * 0.78, 0);
       } else {
         const phase = this.legPhase(meta);
         const sweep = Math.sin(phase) * this.gaitAmp * 1.5;

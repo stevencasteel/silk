@@ -13,7 +13,7 @@ import { WEAVER_ENCOUNTER } from "./encounter";
 export const ACTOR_MATERIALS = {
   PLAYER_SILK: {
     albedo: "PEARL", texture: "T09", metallic: 0, roughness: 0.35,
-    anisotropy: { intensity: 0.8 },
+    anisotropy: { intensity: 0.80 },
     sheen: { token: "PEARL", intensity: 0.6, roughness: 0.4, albedoScaling: true },
     emissive: { token: "PEARL", intensity: 0.08 },
     rim: { intensity: 1.5, power: 3.0 },
@@ -23,7 +23,7 @@ export const ACTOR_MATERIALS = {
   },
   TETHER: {
     albedo: "THREAD", texture: "T10", sides: { HIGH: 12, LOW: 8 }, pathPoints: 24,
-    metallic: 0, roughness: 0.4, glow: 0.8,
+    metallic: 0, roughness: 0.4, glow: 0.80,
     vibMax: 0.12, vibMaxReduced: 0.02,
   },
   WEAVER_CHITIN: {
@@ -41,13 +41,13 @@ export const ACTOR_MATERIALS = {
 export const TELEGRAPH_VFX = {
   POOL: 24, Z: -0.5, BACKING_DISC: { RADIUS_MULT: 1.6, ALPHA: 0.85, RIM: 0.06 },
   REVEAL_AT: 0.5, RETICLE_R0: 3.0, RETICLE_R1: 1.2, EXPOSED_REV_PER_S: 0.5, CHEVRON_HZ: 2,
-  LUNGE: { EDGE_W: 0.12, DASH: 0.8, GAP: 0.5, FILL_ALPHA: 0.15, LIVE_FILL_ALPHA: 0.25, LOCK_BEFORE: 0.15 },
+  LUNGE: { EDGE_W: 0.12, DASH: 0.80, GAP: 0.5, FILL_ALPHA: 0.15, LIVE_FILL_ALPHA: 0.25, LOCK_BEFORE: 0.15 },
   SHOCKWAVE: { THICKNESS: 0.25, BLAST_TIME: 0.15, HOLD: 0.1, FADE: 0.25 },   // radius read from WEAVER_AI_TUNING.SHOCKWAVE.RADIUS
   SPAWN_LEAD: 1.2, WEB_RAIN_PAD: 0.6, THORN_SCALE: 1.08, THORN_SPIN_REV_S: 1, GAUZE_WOBBLE: { AMP: 0.06, HZ: 1.5 },
 } as const;
 
 export const ART_PHASES = { HP_FRAC: WEAVER_ENCOUNTER.PHASE_HP_FRAC, CRACK_OPEN: [0, 85, 170, 255] as const,
-  CRACK_EMISSIVE: [0, 1.2, 2.0, 3.0] as const, CRACK_OPEN_TIME: 0.8 } as const;
+  CRACK_EMISSIVE: [0, 1.2, 2.0, 3.0] as const, CRACK_OPEN_TIME: 0.80 } as const;
 
 /** 01 §8.2 cocoon ring (one billboard quad, arc-fill shader). Glyph per RingGlyph. */
 export const RING_FX_COCOON = {
@@ -59,8 +59,8 @@ export const RING_FX_COCOON = {
 export const RETICLE = {
   TOKEN: "ARC", DOTS: 12, SHOW_DOTS_FROM_CHARGE: 0.5,
   MISS: { glyph: "HOLLOW_CIRCLE", size: 0.6, dotAlpha: 0.4 },
-  BODY: { glyph: "DIAMOND", size: 0.9, dotAlpha: 0.8 },
-  CRIT: { glyph: "DIAMOND_STAR", size: 1.1, dotAlpha: 0.8 },
+  BODY: { glyph: "DIAMOND", size: 0.9, dotAlpha: 0.80 },
+  CRIT: { glyph: "DIAMOND_STAR", size: 1.1, dotAlpha: 0.80 },
 } as const;
 
 // ===========================================================================
@@ -203,6 +203,8 @@ export const WEAVER_BODY = {
   SWAY_HZ: 0.45, SWAY_AMP: 0.008, BOB_HZ: 0.9, BOB_AMP: 0.012,
   /** Legs let go one by one on LEGS_FAIL (03 §6.4). */
   LEG_FAIL_STAGGER: 0.15,
+  /** Wobble spring stiffness scale (legacy feel). */
+  WOBBLE_K: 0.80,
 } as const;
 
 /** 02 §7.3 Weaver geometry (fractions of WEAVER_RADIUS unless noted). */
@@ -232,7 +234,7 @@ export const TELEGRAPH_DRAW = {
   /** Lunge lane centre chevron size and spacing (u). */
   LANE_CHEVRON: 1.2, LANE_CHEVRON_GAP: 2.4,
   /** Column (web rain / drop line) chevron size. */
-  COLUMN_CHEVRON: 0.8,
+  COLUMN_CHEVRON: 0.80,
   /** Spawn-warning chevron size. */
   SPAWN_CHEVRON: 1.4,
   /** Fade times. */

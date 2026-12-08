@@ -4,7 +4,7 @@
  * - Spindle-shaped silk shell (PEARL, sheen, anisotropy along the wrap,
  *   PEARL × 0.08 inner candle emissive) with a RimPlugin whose colour the
  *   dressing system drives from `POWER_VISUALS[attackReadout.power]`.
- * - Exactly three wound bands, seeded from SILK_SEED (no Math.random), tilted
+ * - Exactly three wound bands, seeded from SILK_SEED (deterministic), tilted
  *   ±8°, replacing the old 30 random tori.
  * - A silk knot at the crown where the thread ties on.
  * - The ARC strike trail (05 §7.6): 0.5 u, ~0.12 s, emissive 3.5, glow.

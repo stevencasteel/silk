@@ -26,6 +26,7 @@ import { ProceduralTextureGenerator } from "../scene/ProceduralTextureGenerator"
 import { ACTOR_MATERIALS, ACTOR_TEXTURE, WEAVER_EYES, WEAVER_SHAPE } from "../../core/config/actors";
 import { palLinear } from "../../core/engine/Palette";
 import { markGlow, markSignal, SignalRole } from "../meshMeta";
+import { getQualityTier } from "../scene/QualityTier";
 import { RimPlugin } from "../materials/RimPlugin";
 import { WeaverChitinPlugin } from "../weaver/WeaverChitinPlugin";
 import { EyeIrisPlugin } from "../weaver/WeaverEyes";
@@ -86,7 +87,8 @@ function chitinMaterial(name: string, scene: BABYLON.Scene, iridescent: boolean)
   mat.clearCoat.intensity = CHITIN.clearCoat.intensity;
   mat.clearCoat.roughness = CHITIN.clearCoat.roughness;
   mat.clearCoat.indexOfRefraction = CHITIN.clearCoat.ior;
-  if (iridescent) {
+  // 02 §18: iridescence is HIGH tier only (clear-coat kept on LOW).
+  if (iridescent && getQualityTier().name !== "low") {
     mat.iridescence.isEnabled = true;
     mat.iridescence.intensity = CHITIN.iridescence.intensity;
     mat.iridescence.indexOfRefraction = CHITIN.iridescence.ior;
@@ -367,7 +369,7 @@ export async function decorateWeaverVisual(
       `weaver_pedipalp_${s}`,
       new BABYLON.Vector3(s * a * 0.72, -b * 0.4, -c * 0.4),
       new BABYLON.Vector3(s * (a * 0.72 + pl * 0.5), -b * 0.4 - pl * 0.35, -c * 0.7),
-      new BABYLON.Vector3(s * (a * 0.72 + pl * 0.35), -b * 0.4 - pl, -c * 0.8),
+      new BABYLON.Vector3(s * (a * 0.72 + pl * 0.35), -b * 0.4 - pl, -c * 0.82),
       pr,
       pr * 0.75,
       legMat
@@ -423,7 +425,7 @@ export async function decorateWeaverVisual(
       tibia.rotation.z = angleFromLocalY(tdx, tdy) - coxa.rotation.z - chordOffset;
       tibia.rotation.x = 0.9;
       tibia.parent = coxa;
-      const ankle = jointBand(scene, `weaver_joint_a_${sideSign}_${l}`, tibW * 1.05, R * WEAVER_SHAPE.JOINT_BAND_W * 0.8, jointMat);
+      const ankle = jointBand(scene, `weaver_joint_a_${sideSign}_${l}`, tibW * 1.05, R * WEAVER_SHAPE.JOINT_BAND_W * 0.78, jointMat);
       ankle.position.set(0, tibiaLength, 0);
       ankle.parent = tibia;
 
