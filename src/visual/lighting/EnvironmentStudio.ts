@@ -1,4 +1,6 @@
 import * as BABYLON from "@babylonjs/core";
+import { ENV_STUDIO } from "../../core/config/world";
+import { palLinear, type PaletteToken } from "../../core/engine/Palette";
 
 /** Layer used only by the studio meshes; the game camera never sees it. */
 const STUDIO_LAYER = 0x10000000;
@@ -40,7 +42,9 @@ export async function createStudioEnvironment(
     return m;
   };
 
-  // Graded dome: violet floor bounce, near-black walls, a cool zenith.
+  // Graded dome (02 §8 ENV_STUDIO): VOID at the bottom → FAR_WALL at the top.
+  const bottom = palLinear(ENV_STUDIO.DOME.bottom, { r: 0, g: 0, b: 0 });
+  const top = palLinear(ENV_STUDIO.DOME.top, { r: 0, g: 0, b: 0 });
   const dome = BABYLON.MeshBuilder.CreateSphere(
     "studio_dome",
     { diameter: 100, segments: 32, sideOrientation: BABYLON.Mesh.BACKSIDE },
@@ -49,17 +53,8 @@ export async function createStudioEnvironment(
   const positions = dome.getVerticesData(BABYLON.VertexBuffer.PositionKind)!;
   const colors: number[] = [];
   for (let i = 0; i < positions.length; i += 3) {
-    const y = positions[i + 1] / 50; // -1 bottom .. 1 top
-    const z = positions[i + 2] / 50;
-    const ground = Math.max(0, -y);
-    const sky = Math.max(0, y);
-    const behind = Math.max(0, z) * 0.35;
-    colors.push(
-      0.012 + ground * 0.16 + sky * 0.05 + behind * 0.04,
-      0.01 + ground * 0.035 + sky * 0.075 + behind * 0.05,
-      0.025 + ground * 0.3 + sky * 0.14 + behind * 0.09,
-      1
-    );
+    const t = Math.min(1, Math.max(0, positions[i + 1] / 100 + 0.5)); // 0 bottom .. 1 top
+    colors.push(bottom.r + (top.r - bottom.r) * t, bottom.g + (top.g - bottom.g) * t, bottom.b + (top.b - bottom.b) * t, 1);
   }
   dome.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors);
   // Unlit: albedo (white) times vertex colour is the output colour.
@@ -67,31 +62,27 @@ export async function createStudioEnvironment(
   dome.useVertexColors = true;
   meshes.push(dome);
 
-  // Softboxes: shape the highlights that slide across glossy surfaces.
-  const strip = (
-    name: string,
-    w: number,
-    h: number,
-    pos: BABYLON.Vector3,
-    color: BABYLON.Color3
-  ): void => {
+  // Softboxes shape the highlights that slide across glossy surfaces. The
+  // magenta kicker and the acid-green floor strip are gone (02 §8).
+  const strip = (name: string, w: number, h: number, pos: BABYLON.Vector3, token: PaletteToken, hdr: number): void => {
     const p = BABYLON.MeshBuilder.CreatePlane(name, { width: w, height: h }, scene);
     p.position.copyFrom(pos);
     p.lookAt(BABYLON.Vector3.Zero());
-    p.material = emissive(`${name}_mat`, color);
+    const c = palLinear(token, new BABYLON.Color3());
+    p.material = emissive(`${name}_mat`, c.scaleInPlace(hdr));
     meshes.push(p);
   };
-  // Tall cool key strip, front-left (matches the key light's direction).
-  strip("studio_key", 4, 26, new BABYLON.Vector3(-24, 14, -26), new BABYLON.Color3(2.6, 2.55, 2.8));
-  // Magenta-violet kicker, front-right.
-  strip("studio_kick", 3, 20, new BABYLON.Vector3(28, 2, -18), new BABYLON.Color3(1.8, 0.4, 2.1));
-  // Overhead panel: the warm "hatch" at the top of the shaft.
-  strip("studio_top", 26, 10, new BABYLON.Vector3(0, 42, 4), new BABYLON.Color3(3.6, 3.0, 2.4));
-  // Cyan back-rim strips, behind the subject.
-  strip("studio_rim_l", 3, 36, new BABYLON.Vector3(-14, 6, 40), new BABYLON.Color3(0.6, 2.6, 3.4));
-  strip("studio_rim_r", 3, 36, new BABYLON.Vector3(16, 6, 40), new BABYLON.Color3(0.6, 2.6, 3.4));
-  // Acid-green floor glow that echoes the HUD.
-  strip("studio_floor", 30, 8, new BABYLON.Vector3(0, -40, -6), new BABYLON.Color3(0.3, 1.4, 0.45));
+  const placement: Record<string, { w: number; h: number; pos: BABYLON.Vector3 }> = {
+    TOP_LEFT: { w: 5, h: 22, pos: new BABYLON.Vector3(-26, 22, -14) },
+    RIGHT: { w: 4, h: 26, pos: new BABYLON.Vector3(30, 4, -6) },
+    TOP: { w: 26, h: 8, pos: new BABYLON.Vector3(0, 44, 6) },
+    BACK: { w: 30, h: 6, pos: new BABYLON.Vector3(0, 12, 44) },
+    LOW_FRONT: { w: 20, h: 6, pos: new BABYLON.Vector3(0, -18, -40) },
+  };
+  ENV_STUDIO.STRIPS.forEach((s, i) => {
+    const at = placement[s.at];
+    strip(`studio_strip_${i}`, at.w, at.h, at.pos, s.token, s.hdr);
+  });
 
   for (const m of meshes) {
     m.layerMask = STUDIO_LAYER;
