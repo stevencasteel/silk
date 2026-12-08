@@ -1,5 +1,22 @@
-import { WEB_SPLAT_STRATEGY, MuzzleFlashStrategy } from "../juice/ParticleStrategies";
-import { SilkMaterialPlugin } from "../../visual/lighting/SilkMaterialPlugin";
+/**
+ * Weaver shots (owner WP2; 03 §5.1–5.2, §5.6, 02 §3.5).
+ *
+ * The Weaver's attack states drive shots through the shot API below
+ * (`beginCharge` → `setCharge` → `fire`, `spawnRain`, `cancelCharge`,
+ * `dissolveAll`); there is no shot counter and no `% 3` rule: the attack
+ * passes the variant. THORNWEB costs 1 HP and never traps; GAUZE costs 0 HP
+ * and cocoons the player (existing web-trap logic) with the anti-stunlock
+ * rules: never fired at a trapped player (the selector), 1.5 s of web
+ * immunity after an escape, web mass capped at 3.
+ *
+ * A strike passing through a shot shreds it: WP1's AttackResolver publishes
+ * `WEB_SHREDDED` and this system returns the shot to the pool. Before WP1
+ * lands, a LAUNCHING player touching a shot shreds it here (fallback).
+ *
+ * Publishes: WEAVER_SHOOT {variant, id} (fire), PLAYER_WEBBED, PROJECTILE_IMPACT.
+ * Never writes shake, flash, light, sound or particles (FeedbackDirector,
+ * AudioDirector and the VFX systems react to the events).
+ */
 import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
 import { GameEvent } from "../../core/events/GameEvents";
@@ -9,10 +26,8 @@ import {
   TransformComponent,
   KinematicVelocityComponent,
   ProjectileComponent,
-  WeaverAIComponent,
   TraversalStateComponent,
   CollisionStateComponent,
-  ParticleRequestComponent,
   InputIntentComponent,
   HurtboxComponent,
   HitboxComponent,
@@ -20,1064 +35,705 @@ import {
   SpikeBugComponent,
   HealthBugComponent,
   HealthComponent,
-  TetherComponent
+  AttackStateComponent
 } from "../../core/ecs/Components";
-import { ARENA_CONFIG, WEAVER_AI_TUNING, VISUAL_JUICE_CONFIG, GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
-import { getWeaverAbdomenTip, SubscriptionTracker } from "../../core/utils/EngineUtils";
+import { ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { WEAVER_ENCOUNTER } from "../../core/config/encounter";
+import { WEAVER_SHOTS } from "../../core/config/weaverAttacks";
+import type { ShotVariant } from "../../contracts/GameplayTypes";
+import { isStrikeActive } from "../player/attack/AttackTuning";
+import { SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { ProjectilePool } from "./ProjectilePool";
-import * as BABYLON from "@babylonjs/core";
-import { rng } from "../../core/utils/SeededRng";
-
-/** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
-const RNG = rng("combat.projectiles");
 
 export class ProjectileSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
-  private pool!: ProjectilePool;
-
-  private shotCounter = 0;
-  private noiseTime = 0.0;
+  private pool: ProjectilePool | null = null;
   private _tracker = new SubscriptionTracker();
 
-  private _scratchPos = new BABYLON.Vector3();
-  private _scratchRot = new BABYLON.Quaternion();
+  /** Seconds of web immunity left after an escape (03 §5.1 anti-stunlock). */
+  private webImmunity = 0;
+  private wasTrapped = false;
+
+  private readonly shootPayload = {
+    x: 0, y: 0, tx: 0, ty: 0, isRelease: true, variant: "GAUZE" as ShotVariant, id: 0
+  };
 
   constructor(private context: SystemContext) {}
 
   public init(): void {
     const scene = this.context.visualQuery.getScene();
     if (!scene) return;
-
     this.pool = new ProjectilePool(
       this.context,
       scene,
-      (id, side, currentX) => this.handleBoundaryHit(id, side, currentX),
+      (id, side, x) => this.handleBoundaryHit(id, side, x),
       (otherId, projId) => this.handleOverlap(otherId, projId)
     );
 
+    const broker = this.context.broker;
+    this._tracker.add(broker.subscribe(GameEvent.GAME_RESET, () => this.resetAll()));
+    this._tracker.add(broker.subscribe(GameEvent.GAME_OVER, () => this.dissolveAll()));
+    this._tracker.add(broker.subscribe(GameEvent.GAME_WIN, () => this.dissolveAll()));
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.WEAVER_SHOOT, (payload) => {
-        this.spawnProjectile(payload.x, payload.y, payload.tx, payload.ty, !!payload.isRelease);
+      broker.subscribe(GameEvent.WEB_SHREDDED, ({ projectileId }) => {
+        const p = this.proj(projectileId);
+        if (p && p.isActive) this.dissolve(projectileId, p);
       })
     );
-
     this._tracker.add(
-      this.context.broker.subscribe(GameEvent.GAME_RESET, () => {
-        this.pool.reset();
-        this.noiseTime = 0.0;
-        this.shotCounter = 0;
-      })
-    );
-
-    this._tracker.add(
-      this.context.broker.subscribe(GameEvent.GAME_OVER, () => {
-        this.pool.reset();
-      })
-    );
-
-    this._tracker.add(
-      this.context.broker.subscribe(GameEvent.GAME_WIN, () => {
-        this.pool.reset();
+      broker.subscribe(GameEvent.HAZARD_PURGED, ({ reason }) => {
+        if (reason === "PHASE" || reason === "DEATH" || reason === "DEFEAT") this.dissolveAll();
       })
     );
   }
 
-  private handleBoundaryHit(id: EntityId, side: "LEFT" | "RIGHT", currentX: number): void {
-    const pComp = this.context.stores.get<ProjectileComponent>("projectile").get(id);
-    if (pComp && !pComp.isStuck && !pComp.isTrappingPlayer) {
-      const projTrans = this.context.stores.get<TransformComponent>("transform").get(id);
-      const projCol = this.context.stores.get<CollisionStateComponent>("collisionState").get(id);
-      const projVel = this.context.stores.get<KinematicVelocityComponent>("velocity").get(id);
+  // ===========================================================================
+  // Shot API (called by the Weaver's attack states)
+  // ===========================================================================
 
-      if (projTrans && projCol) {
-        pComp.isStuck = true;
-        pComp.isStuckOnWall = true;
+  /** A charge ball grows at the spinneret for `attackId` (harmless until fired). */
+  public beginCharge(attackId: number, x: number, y: number): void {
+    if (!this.pool) return;
+    if (this.findCharging(attackId) !== -1) return;
+    const id = this.pool.acquire(x, y);
+    if (id === -1) return;
+    const p = this.proj(id)!;
+    p.isCharging = true;
+    p.attackId = attackId;
+    p.charge01 = 0;
+    const slot = this.pool.slot(id);
+    if (slot) this.pool.visuals.setLook(slot, "CHARGE");
+  }
 
-        const PROJECTILE_WALL_OFFSET = 0.05;
-        projTrans.x = Math.sign(currentX) * (ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH - PROJECTILE_WALL_OFFSET);
-        projTrans.prevX = projTrans.x;
-
-        if (projVel) {
-          projVel.x = 0;
-          projVel.y = 0;
-        }
-
-        projTrans.qx = 0;
-        projTrans.qy = 0;
-        projTrans.qz = 0;
-        projTrans.qw = 1;
-        projTrans.prevQx = 0;
-        projTrans.prevQy = 0;
-        projTrans.prevQz = 0;
-        projTrans.prevQw = 1;
-
-        projTrans.scaleX = 0.24;
-        projTrans.scaleY = 1.45;
-        projTrans.scaleZ = 1.45;
-        projTrans.prevScaleX = 0.24;
-        projTrans.prevScaleY = 1.45;
-        projTrans.prevScaleZ = 1.45;
-
-        projCol.isWallClinging = true;
-        projCol.wallNormalX = side === "RIGHT" ? -1 : 1;
-        projCol.lastHitType = "WALL";
-        projCol.hitPointX = projTrans.x;
-        projCol.hitPointY = projTrans.y;
-
-        const mesh = this.pool.getMesh(id);
-        if (mesh) {
-          mesh.scaling.set(0.24, 1.45, 1.45);
-          mesh.position.x = projTrans.x;
-          mesh.rotationQuaternion = BABYLON.Quaternion.Identity();
-          const stuckMat = mesh
-            .getScene()
-            .getMaterialByName(pComp.isRed ? "webMatStuckRed" : "webMatStuck");
-          if (stuckMat) {
-            mesh.material = stuckMat;
-          }
-        }
-
-        this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-          x: projTrans.x,
-          y: projTrans.y,
-          isWall: true
-        });
-      }
+  /** Every tick of a wind-up: charge progress, spinneret position and (after the reveal) the variant. */
+  public setCharge(attackId: number, charge01: number, x: number, y: number, reveal: ShotVariant | null): void {
+    const id = this.findCharging(attackId);
+    if (id === -1 || !this.pool) return;
+    const p = this.proj(id)!;
+    p.charge01 = Math.max(0, Math.min(1, charge01));
+    p.lifeTime = 0;
+    const t = this.trans(id)!;
+    t.x = x;
+    t.y = y;
+    const s = Math.max(0.001, p.charge01);
+    t.scaleX = s;
+    t.scaleY = s;
+    t.scaleZ = s;
+    if (reveal && !p.revealed) {
+      p.revealed = true;
+      p.variant = reveal;
     }
+    const slot = this.pool.slot(id);
+    if (slot) this.pool.visuals.setLook(slot, p.revealed ? (p.variant === "THORNWEB" ? "THORN" : "GAUZE") : "CHARGE");
+  }
+
+  /** The wind-up was interrupted or cancelled: the ball dissolves (no damage). */
+  public cancelCharge(attackId: number): void {
+    const id = this.findCharging(attackId);
+    if (id === -1) return;
+    this.dissolve(id, this.proj(id)!);
+  }
+
+  /**
+   * Fires one shot. With `fromCharge` the attack's charge ball (if any) is
+   * the projectile (it fires at exactly 100%, 03 §5.1); otherwise a new shot
+   * appears at (x, y). Returns the entity id (-1 if the pool refused).
+   */
+  public fire(
+    attackId: number,
+    x: number,
+    y: number,
+    dirX: number,
+    dirY: number,
+    speed: number,
+    variant: ShotVariant,
+    fromCharge: boolean
+  ): EntityId {
+    if (!this.pool) return -1;
+    let id = fromCharge ? this.findCharging(attackId) : -1;
+    if (id === -1) id = this.pool.acquire(x, y);
+    if (id === -1) return -1;
+    const p = this.proj(id)!;
+    p.isCharging = false;
+    p.attackId = attackId;
+    p.variant = variant;
+    p.revealed = true;
+    p.lifeTime = 0;
+    const t = this.trans(id)!;
+    this.pool.place(t, x, y, 1);
+    this.launch(id, p, dirX, dirY, speed);
+
+    const slot = this.pool.slot(id);
+    if (slot) this.pool.visuals.setLook(slot, variant === "THORNWEB" ? "THORN" : "GAUZE");
+
+    const sp = this.shootPayload;
+    sp.x = x;
+    sp.y = y;
+    sp.tx = x + dirX * 10;
+    sp.ty = y + dirY * 10;
+    sp.isRelease = true;
+    sp.variant = variant;
+    sp.id = attackId;
+    this.context.broker.publish(GameEvent.WEAVER_SHOOT, sp);
+    return id;
+  }
+
+  /** One WEB_RAIN drop falling straight down from (x, y). */
+  public spawnRain(attackId: number, x: number, y: number, speed: number, variant: ShotVariant): void {
+    if (!this.pool) return;
+    const id = this.pool.acquire(x, y);
+    if (id === -1) return;
+    const p = this.proj(id)!;
+    p.attackId = attackId;
+    p.variant = variant;
+    p.revealed = true;
+    p.isRain = true;
+    this.pool.place(this.trans(id)!, x, y, 1);
+    this.launch(id, p, 0, -1, speed);
+    const slot = this.pool.slot(id);
+    if (slot) this.pool.visuals.setLook(slot, variant === "THORNWEB" ? "THORN" : "GAUZE");
+  }
+
+  /** Shots of `attackId` still in flight (ledger: an attack resolves when its shots do). */
+  public liveCount(attackId: number): number {
+    if (!this.pool) return 0;
+    let n = 0;
+    const ids = this.pool.getEntities();
+    for (let i = 0; i < ids.length; i++) {
+      const p = this.proj(ids[i]);
+      if (p && p.isActive && p.attackId === attackId && !p.isStuck && !p.isTrappingPlayer && p.dissolveTimer <= 0) n++;
+    }
+    return n;
+  }
+
+  /** Live shots dissolve into strands over 0.3 s, harmless (03 §6.2 purge). */
+  public dissolveAll(): void {
+    if (!this.pool) return;
+    const ids = this.pool.getEntities();
+    for (let i = 0; i < ids.length; i++) {
+      const p = this.proj(ids[i]);
+      if (p && p.isActive && !p.isTrappingPlayer && p.dissolveTimer <= 0) this.dissolve(ids[i], p);
+    }
+  }
+
+  /** True during the 1.5 s web immunity after an escape (GATHER and shots read it). */
+  public isWebImmune(): boolean {
+    return this.webImmunity > 0;
+  }
+
+  // ===========================================================================
+  // Collision callbacks
+  // ===========================================================================
+
+  private handleBoundaryHit(id: EntityId, side: "LEFT" | "RIGHT", currentX: number): void {
+    const p = this.proj(id);
+    if (!p || !p.isActive || p.isStuck || p.isTrappingPlayer || p.isCharging || p.dissolveTimer > 0) return;
+    const t = this.trans(id);
+    const col = this.context.stores.get<CollisionStateComponent>("collisionState").get(id);
+    const v = this.vel(id);
+    if (!t) return;
+    p.isStuck = true;
+    p.isStuckOnWall = true;
+    p.stuckTime = 0;
+    const x = Math.sign(currentX) * (ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH - 0.05);
+    this.flatten(t, x, t.y);
+    if (v) {
+      v.x = 0;
+      v.y = 0;
+    }
+    if (col) {
+      col.isWallClinging = true;
+      col.wallNormalX = side === "RIGHT" ? -1 : 1;
+      col.lastHitType = "WALL";
+      col.hitPointX = t.x;
+      col.hitPointY = t.y;
+    }
+    this.setStuckLook(id, p);
+    this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: true });
   }
 
   private handleOverlap(otherId: EntityId, projId: EntityId): void {
-    const sysCtx = this.context;
-    const pTrav = sysCtx.stores.get<TraversalStateComponent>("traversal").get(otherId);
-    const pComp = sysCtx.stores.get<ProjectileComponent>("projectile").get(projId);
-    const trans = sysCtx.stores.get<TransformComponent>("transform").get(projId);
-    const pTrans = sysCtx.stores.get<TransformComponent>("transform").get(otherId);
-    const pHealth = sysCtx.stores.get<HealthComponent>("health").get(otherId);
+    const ctx = this.context;
+    if (otherId !== ctx.refs.player) return;
+    const p = this.proj(projId);
+    const t = this.trans(projId);
+    const pT = this.trans(otherId);
+    if (!p || !t || !pT || !p.isActive) return;
+    if (p.isCharging || p.isTrappingPlayer || p.isStuck || p.dissolveTimer > 0) return;
+    const pHealth = ctx.stores.get<HealthComponent>("health").get(otherId);
+    if (pHealth && pHealth.current <= 0) return;
 
-    if (!pComp || !trans || !pTrans || pComp.isTrappingPlayer || (pHealth && pHealth.current <= 0))
-      return;
+    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(otherId);
+    const attack = ctx.stores.get<AttackStateComponent>("attackState").get(otherId);
 
-    const isLaunching = pTrav && pTrav.state === "LAUNCHING";
-    const launchPower = pTrav ? pTrav.launchPower || 0 : 0;
-
-    // Fling/launch deflection check
-    if (isLaunching && launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.DEFLECT) {
-      const dx = trans.x - pTrans.x;
-      const dy = trans.y - pTrans.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1.0;
-
-      const reqId = sysCtx.world.create();
-      const reqStore = sysCtx.stores.get<ParticleRequestComponent>("particleRequest");
-      if (reqStore) {
-        reqStore.add(reqId, {
-          strategy: WEB_SPLAT_STRATEGY,
-          x: trans.x,
-          y: trans.y,
-          z: trans.z
-        });
-      }
-
-      sysCtx.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-        x: trans.x,
-        y: trans.y,
-        isWall: false
-      });
-
-      if (launchPower >= GAMEPLAY_TUNING.PLAYER.ZONES.LETHAL) {
-        sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-          amplitude: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_AMP * 1.5,
-          duration: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_DUR * 1.2,
-          dirX: dx / dist,
-          dirY: dy / dist
-        });
-        this.pool.release(projId);
-      } else {
-        const vel = sysCtx.stores.get<KinematicVelocityComponent>("velocity").get(projId);
-        if (vel) {
-          const deflectAngle = Math.PI / 2 + (RNG.next() - 0.5) * 1.0;
-          const deflectSpeed = WEAVER_AI_TUNING.SHOOT.SPEED * 0.95;
-          vel.x = Math.cos(deflectAngle) * deflectSpeed;
-          vel.y = Math.sin(deflectAngle) * deflectSpeed;
-          pComp.fallbackX = vel.x;
-          pComp.fallbackY = vel.y;
-        }
-        sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-          amplitude: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_AMP * 0.5,
-          duration: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_DUR * 0.6
-        });
-      }
+    // A strike passing through a shot shreds it (01 §7.1). WP1's resolver
+    // normally gets there first (WEB_SHREDDED); this is the pre-WP1 path.
+    if ((attack && isStrikeActive(attack)) || (trav && trav.state === "LAUNCHING")) {
+      this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: false });
+      this.dissolve(projId, p);
       return;
     }
 
-    // ALREADY TRAPPED CASE
-    const alreadyTrapped = pTrav && pTrav.isWebTrapped;
-    if (alreadyTrapped && pTrav) {
-      pTrav.webMass = (pTrav.webMass || 1) + 1;
-      pTrav.escapeRequired = 5 + (pTrav.webMass - 1) * 3;
-      pTrav.escapeProgress = Math.max(0, (pTrav.escapeProgress || 0) - 1);
-      
-
-      const dx = pTrans.x - trans.x;
-      const dy = pTrans.y - trans.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1.0;
-      const pushX = dx / dist;
-      const pushY = dy / dist;
-
-      // Extract the projectile's movement direction for momentum-conformed flick
-      const projVel = sysCtx.stores.get<KinematicVelocityComponent>("velocity").get(projId);
-      let shotDirX = pushX;
-      let shotDirY = pushY;
-      if (projVel) {
-        const pSpeed = Math.sqrt(projVel.x * projVel.x + projVel.y * projVel.y);
-        if (pSpeed > 0.1) {
-          shotDirX = projVel.x / pSpeed;
-          shotDirY = projVel.y / pSpeed;
-        }
+    const v = this.vel(projId);
+    let dirX = pT.x - t.x;
+    let dirY = pT.y - t.y;
+    if (v) {
+      const s = Math.hypot(v.x, v.y);
+      if (s > 0.1) {
+        dirX = v.x / s;
+        dirY = v.y / s;
       }
+    }
+    const dl = Math.hypot(dirX, dirY) || 1;
+    dirX /= dl;
+    dirY /= dl;
 
-      // Extend tether reel length on consecutive hits by 3.6 units of extra slack
-      const tetherStore = sysCtx.stores.get<TetherComponent>("tether");
-      const tether = tetherStore ? tetherStore.get(otherId) : undefined;
-      if (tether && tether.isAttached) {
-        const reelIncrease = 3.6;
-        const maxLengthLimit = GAMEPLAY_TUNING.REEL.MAX_LENGTH;
-        tether.desiredLength = Math.min(maxLengthLimit, tether.desiredLength + reelIncrease);
-        tether.maxLength = Math.min(maxLengthLimit, tether.maxLength + reelIncrease);
-      }
-
-      // White web shots deal 0 health damage, but still stack mass & apply physics flick
-      const dmgAmount = pComp.isRed ? 1 : 0;
-      sysCtx.commands.dispatch({
+    if (p.variant === "THORNWEB") {
+      ctx.commands.dispatch({
         type: "DAMAGE_REQUEST",
         targetId: otherId,
-        amount: dmgAmount,
-        source: "PROJECTILE_STACK",
-        knockbackX: shotDirX * 28.0,
-        knockbackY: shotDirY * 28.0
+        amount: 1,
+        source: "THORNWEB",
+        knockbackX: dirX * WEAVER_SHOTS.THORN_KNOCKBACK,
+        knockbackY: dirY * WEAVER_SHOTS.THORN_KNOCKBACK
       });
-
-      const reqId = sysCtx.world.create();
-      const reqStore = sysCtx.stores.get<ParticleRequestComponent>("particleRequest");
-      if (reqStore) {
-        reqStore.add(reqId, {
-          strategy: WEB_SPLAT_STRATEGY,
-          x: trans.x,
-          y: trans.y,
-          z: trans.z
-        });
-      }
-
-      sysCtx.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-        x: trans.x,
-        y: trans.y,
-        isWall: false,
-        hitPlayer: true
-      });
-
-      sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-        amplitude: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_AMP * 1.3,
-        duration: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_DUR * 1.1,
-        dirX: pushX,
-        dirY: pushY
-      });
-
-      this.pool.release(projId);
+      ctx.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: false, hitPlayer: true });
+      this.dissolve(projId, p, 0.12);
       return;
     }
 
-    // FRESH TRAP CASE (First web impact)
-    const dx = pTrans.x - trans.x;
-    const dy = pTrans.y - trans.y;
-    const dist = Math.sqrt(dx * dx + dy * dy) || 1.0;
-    const pushX = dx / dist;
-    const pushY = dy / dist;
-
-    // 1. Force state transition to AIRBORNE to handle physics-based push cleanly
-    if (pTrav) {
-      pTrav.state = "AIRBORNE";
-      pTrav.wallDir = 0;
-      pTrav.wallNormalX = 0;
-      pTrav.wallNormalY = 0;
-      pTrav.stickyEntityId = -1;
+    // GAUZE: 0 HP, traps. Immune for 1.5 s after an escape (anti-stunlock).
+    if (this.webImmunity > 0 || !trav) return;
+    const already = !!trav.isWebTrapped;
+    if (already) {
+      const mass = Math.min(WEAVER_ENCOUNTER.WEB_MASS_MAX, (trav.webMass || 1) + 1);
+      trav.webMass = mass;
+      trav.escapeRequired = WEAVER_SHOTS.ESCAPE_BASE + (mass - 1) * WEAVER_SHOTS.ESCAPE_PER_LAYER;
+      trav.escapeProgress = Math.max(0, (trav.escapeProgress || 0) - 1);
+      this.push(otherId, dirX, dirY, WEAVER_SHOTS.GAUZE_PUSH_STACK);
+      ctx.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: false, hitPlayer: true });
+      ctx.broker.publish(GameEvent.PLAYER_WEBBED, { mass, x: t.x, y: t.y, dirX, dirY });
+      this.dissolve(projId, p, 0.12);
+      return;
     }
 
-    // 2. Make player's reel get longer (adding exactly 6.0 units of extra slack)
-    const tetherStore = sysCtx.stores.get<TetherComponent>("tether");
-    const tether = tetherStore ? tetherStore.get(otherId) : undefined;
-    if (tether && tether.isAttached) {
-      const reelIncrease = 6.0;
-      const maxLengthLimit = GAMEPLAY_TUNING.REEL.MAX_LENGTH;
-      tether.desiredLength = Math.min(maxLengthLimit, tether.desiredLength + reelIncrease);
-      tether.maxLength = Math.min(maxLengthLimit, tether.maxLength + reelIncrease);
+    trav.state = "AIRBORNE";
+    trav.wallDir = 0;
+    trav.wallNormalX = 0;
+    trav.wallNormalY = 0;
+    trav.stickyEntityId = -1;
+    trav.isWebTrapped = true;
+    trav.webMass = 1;
+    trav.escapeProgress = 0;
+    trav.escapeRequired = WEAVER_SHOTS.ESCAPE_BASE;
+    trav.webFlashTimer = 0;
+    const input = ctx.stores.get<InputIntentComponent>("input").get(otherId);
+    let startDir: "UP" | "DOWN" | "LEFT" | "RIGHT" | "" = "";
+    if (input) {
+      if (input.x < -0.1) startDir = "LEFT";
+      else if (input.x > 0.1) startDir = "RIGHT";
+      else if (input.y > 0.1) startDir = "UP";
+      else if (input.y < -0.1) startDir = "DOWN";
     }
-
-    // 3. Trap in web cocoon
-    if (pTrav) {
-      pTrav.isWebTrapped = true;
-      pTrav.webMass = 1;
-      pTrav.escapeProgress = 0;
-      pTrav.escapeRequired = 5;
-      pTrav.webFlashTimer = 0;
-
-      const inputStore = sysCtx.stores.get<InputIntentComponent>("input");
-      const playerInput = inputStore ? inputStore.get(otherId) : undefined;
-      let startDir: "UP" | "DOWN" | "LEFT" | "RIGHT" | "" = "";
-      if (playerInput) {
-        if (playerInput.x < -0.1) startDir = "LEFT";
-        else if (playerInput.x > 0.1) startDir = "RIGHT";
-        else if (playerInput.y > 0.1) startDir = "UP";
-        else if (playerInput.y < -0.1) startDir = "DOWN";
-      }
-      pTrav.lastEscapeDirection = startDir;
-      pTrav.hasFlingBonus = false;
+    trav.lastEscapeDirection = startDir;
+    p.isTrappingPlayer = true;
+    this.wasTrapped = true;
+    if (v) {
+      v.x = 0;
+      v.y = 0;
     }
-
-    pComp.isTrappingPlayer = true;
-
-    // Extract the projectile's movement direction for momentum-conformed flick
-    const projVel = sysCtx.stores.get<KinematicVelocityComponent>("velocity").get(projId);
-    let shotDirX = pushX;
-    let shotDirY = pushY;
-    if (projVel) {
-      const pSpeed = Math.sqrt(projVel.x * projVel.x + projVel.y * projVel.y);
-      if (pSpeed > 0.1) {
-        shotDirX = projVel.x / pSpeed;
-        shotDirY = projVel.y / pSpeed;
-      }
-    }
-
-    // 4. Apply damage, i-frame, and a powerful physical flick via single request flow
-    // White web shots deal 0 health damage, but still stack mass & apply physics flick
-    const dmgAmount = pComp.isRed ? 1 : 0;
-    sysCtx.commands.dispatch({
-      type: "DAMAGE_REQUEST",
-      targetId: otherId,
-      amount: dmgAmount,
-      source: "PROJECTILE",
-      knockbackX: shotDirX * 35.0,
-      knockbackY: shotDirY * 35.0
-    });
-
-    // 6. Visual juice and effects
-    const reqId = sysCtx.world.create();
-    const reqStore = sysCtx.stores.get<ParticleRequestComponent>("particleRequest");
-    if (reqStore) {
-      reqStore.add(reqId, {
-        strategy: WEB_SPLAT_STRATEGY,
-        x: trans.x,
-        y: trans.y,
-        z: trans.z
-      });
-    }
-
-    sysCtx.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-      x: trans.x,
-      y: trans.y,
-      isWall: false,
-      hitPlayer: true
-    });
-
-    sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-      amplitude: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_AMP * 1.8,
-      duration: WEAVER_AI_TUNING.SHOOT.CAMERA_SHAKE_DUR * 1.4,
-      dirX: pushX,
-      dirY: pushY
-    });
+    const slot = this.pool?.slot(projId);
+    if (slot) this.pool!.visuals.setLook(slot, "TRAPPED");
+    this.push(otherId, dirX, dirY, WEAVER_SHOTS.GAUZE_PUSH);
+    ctx.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: false, hitPlayer: true });
+    ctx.broker.publish(GameEvent.PLAYER_WEBBED, { mass: 1, x: t.x, y: t.y, dirX, dirY });
   }
 
-  private spawnProjectile(
-    x: number,
-    y: number,
-    tx: number,
-    ty: number,
-    isRelease: boolean = false
-  ): void {
-    const projId = this.pool.acquire(x, y, isRelease, this.shotCounter);
-    if (projId === -1) return;
-
-    const pComp = this.context.stores.get<ProjectileComponent>("projectile").get(projId);
-    const trans = this.context.stores.get<TransformComponent>("transform").get(projId);
-    const vel = this.context.stores.get<KinematicVelocityComponent>("velocity").get(projId);
-    const mesh = this.pool.getMesh(projId);
-
-    if (pComp && trans && vel && mesh) {
-      if (isRelease && pComp.isCharging) {
-        pComp.isCharging = false;
-        pComp.lifeTime = 0.0;
-
-        const dx = tx - trans.x;
-        const dy = ty - trans.y;
-        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const speed = WEAVER_AI_TUNING.SHOOT.SPEED;
-
-        vel.x = (dx / dist) * speed;
-vel.y = (dy / dist) * speed;
-
-        // The muzzle flash light comes from LightingSystem's pooled fx light.
-        const muzzleReqStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
-        if (muzzleReqStore) {
-          const reqId = this.context.world.create();
-          muzzleReqStore.add(reqId, {
-            strategy: new MuzzleFlashStrategy(dx / dist, dy / dist),
-            x: trans.x,
-            y: trans.y,
-            z: 0
-          });
-        }
-
-        pComp.fallbackX = vel.x;
-        pComp.fallbackY = vel.y;
-
-        const angle = Math.atan2(vel.y, vel.x) - Math.PI / 2;
-        if (!mesh.rotationQuaternion) {
-          mesh.rotationQuaternion = new BABYLON.Quaternion();
-        }
-        BABYLON.Quaternion.RotationAxisToRef(BABYLON.Axis.Z, angle, mesh.rotationQuaternion);
-
-        trans.qx = mesh.rotationQuaternion.x;
-        trans.qy = mesh.rotationQuaternion.y;
-        trans.qz = mesh.rotationQuaternion.z;
-        trans.qw = mesh.rotationQuaternion.w;
-
-        trans.prevQx = trans.qx;
-        trans.prevQy = trans.qy;
-        trans.prevQz = trans.qz;
-        trans.prevQw = trans.qw;
-
-        trans.scaleX = 0.45;
-        trans.scaleY = 2.4;
-        trans.scaleZ = 0.45;
-        trans.prevScaleX = trans.scaleX;
-        trans.prevScaleY = trans.scaleY;
-        trans.prevScaleZ = trans.scaleZ;
-
-        const body = this.pool.getBody(projId);
-        if (body) {
-          body.setTargetTransform(mesh.position, mesh.rotationQuaternion);
-        }
-
-        const wId = this.context.refs.weaver;
-        const wTrans = this.context.stores.get<TransformComponent>("transform").get(wId);
-        if (wTrans) {
-          const recoilIntensity = 8.0;
-          const rx = -(dx / dist) * recoilIntensity;
-          const ry = -(dy / dist) * recoilIntensity;
-          if (wTrans.scaleVelX !== undefined) wTrans.scaleVelX += rx;
-          if (wTrans.scaleVelY !== undefined) wTrans.scaleVelY += ry;
-        }
-
-        const reqId = this.context.world.create();
-        const reqStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
-        if (reqStore) {
-          reqStore.add(reqId, {
-            strategy: WEB_SPLAT_STRATEGY,
-            x: trans.x,
-            y: trans.y,
-            z: trans.z
-          });
-        }
-      } else {
-        this.shotCounter++;
-      }
-    }
-  }
+  // ===========================================================================
+  // Tick
+  // ===========================================================================
 
   public update(dt: number): void {
-    const transformStore = this.context.stores.get<TransformComponent>("transform");
-    const projStore = this.context.stores.get<ProjectileComponent>("projectile");
+    const pool = this.pool;
+    if (!pool) return;
+    const ctx = this.context;
+    const transforms = ctx.stores.get<TransformComponent>("transform");
+    const projStore = ctx.stores.get<ProjectileComponent>("projectile");
+    const simTime = ctx.runtime.clock.simTime;
+    const reducedMotion = ctx.runtime.settings.reducedMotionEffective;
 
-    this.noiseTime += dt;
+    const pTrav = ctx.stores.get<TraversalStateComponent>("traversal").get(ctx.refs.player);
+    const trapped = !!(pTrav && pTrav.isWebTrapped);
+    if (this.wasTrapped && !trapped) this.webImmunity = WEAVER_ENCOUNTER.WEB_IMMUNITY_AFTER_ESCAPE;
+    this.wasTrapped = trapped;
+    if (this.webImmunity > 0) this.webImmunity = Math.max(0, this.webImmunity - dt);
 
-    // Dynamically scale player's hurtbox and hitbox according to cocoon mass size
-    const pTrav = this.context.stores.get<TraversalStateComponent>("traversal").get(this.context.refs.player);
-    const hurtboxes = this.context.stores.get<HurtboxComponent>("hurtbox");
-    const hitboxes = this.context.stores.get<HitboxComponent>("hitbox");
-    const pHurt = hurtboxes.get(this.context.refs.player);
-    const pHit = hitboxes.get(this.context.refs.player);
-    if (pTrav && pTrav.isWebTrapped) {
-      const scaleFactor = 1.0 + ((pTrav.webMass ?? 1) - 1) * 0.8;
-      if (pHurt) pHurt.radius = ARENA_CONFIG.ENTITY.PLAYER_RADIUS * scaleFactor;
-      if (pHit) pHit.radius = ARENA_CONFIG.ENTITY.PLAYER_RADIUS * scaleFactor;
-    } else {
-      if (pHurt) pHurt.radius = ARENA_CONFIG.ENTITY.PLAYER_RADIUS;
-      if (pHit) pHit.radius = ARENA_CONFIG.ENTITY.PLAYER_RADIUS;
-    }
-    if (this.pool.webMatActive) {
-      const noisePlugin = (
-        this.pool.webMatActive as BABYLON.PBRMaterial & { _noisePlugin?: SilkMaterialPlugin }
-      )._noisePlugin;
-      if (noisePlugin) noisePlugin.time = this.noiseTime;
-    }
-    if (this.pool.webMatActiveRed) {
-      const noisePluginRed = (
-        this.pool.webMatActiveRed as BABYLON.PBRMaterial & { _noisePlugin?: SilkMaterialPlugin }
-      )._noisePlugin;
-      if (noisePluginRed) noisePluginRed.time = this.noiseTime;
-    }
-    if (this.pool.webMatTrapped) {
-      const noisePlugin = (
-        this.pool.webMatTrapped as BABYLON.PBRMaterial & { _noisePlugin?: SilkMaterialPlugin }
-      )._noisePlugin;
-      if (noisePlugin) noisePlugin.time = this.noiseTime;
-    }
+    // The cocoon's hurt/hit radius swells with web mass (existing trap feel).
+    const pHurt = ctx.stores.get<HurtboxComponent>("hurtbox").get(ctx.refs.player);
+    const pHit = ctx.stores.get<HitboxComponent>("hitbox").get(ctx.refs.player);
+    const r = ARENA_CONFIG.ENTITY.PLAYER_RADIUS * (trapped ? 1 + ((pTrav?.webMass ?? 1) - 1) * 0.8 : 1);
+    if (pHurt) pHurt.radius = r;
+    if (pHit) pHit.radius = r;
 
-    const wAI = this.context.stores
-      .get<WeaverAIComponent>("weaverAI")
-      .get(this.context.refs.weaver);
-    const currentScrollSpeed = this.context.runtime.currentScrollSpeed;
-    const isPatrolling = wAI ? wAI.state === "PATROLLING" : true;
-
-    for (const projId of this.pool.getEntities()) {
-      const p = projStore.get(projId);
-      if (!p || !p.isActive) continue;
-
+    const scroll = ctx.runtime.currentScrollSpeed;
+    const ids = pool.getEntities();
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const p = projStore.get(id);
+      const slot = pool.slot(id);
+      if (!p || !slot) continue;
+      if (!p.isActive) {
+        // Bug systems may deactivate a stuck shot directly: keep the look in sync.
+        if (slot.look !== "HIDDEN") pool.visuals.setLook(slot, "HIDDEN");
+        continue;
+      }
+      const t = transforms.get(id);
+      if (!t) continue;
       p.lifeTime += dt;
 
-      const trans = transformStore.get(projId);
-      const mesh = this.pool.getMesh(projId);
-      if (!trans || !mesh) continue;
-
-      if (p.isStuckToBug && p.stickyEntityId !== undefined) {
-        const bugTrans = transformStore.get(p.stickyEntityId);
-        if (bugTrans) {
-          trans.x = bugTrans.x + (p.stickyOffsetX || 0);
-          trans.y = bugTrans.y + (p.stickyOffsetY || 0);
-          // Ride the bug's own interpolation so the web doesn't jitter against it.
-          trans.prevX = bugTrans.prevX + (p.stickyOffsetX || 0);
-          trans.prevY = bugTrans.prevY + (p.stickyOffsetY || 0);
-          mesh.position.set(trans.x, trans.y, trans.z);
-          const body = this.pool.getBody(projId);
-          if (body) {
-            this._scratchPos.set(trans.x, trans.y, trans.z);
-            this._scratchRot.set(trans.qx, trans.qy, trans.qz, trans.qw);
-            body.setTargetTransform(this._scratchPos, this._scratchRot);
-          }
-        } else {
-          this.pool.release(projId);
+      if (p.dissolveTimer > 0) {
+        p.dissolveTimer -= dt;
+        const shrink = Math.exp(-dt * 12);
+        t.scaleX = Math.max(0.001, (t.scaleX ?? 1) * shrink);
+        t.scaleY = Math.max(0.001, (t.scaleY ?? 1) * shrink);
+        t.scaleZ = Math.max(0.001, (t.scaleZ ?? 1) * shrink);
+        const v = this.vel(id);
+        if (v) {
+          const drag = Math.exp(-dt * 10);
+          v.x *= drag;
+          v.y *= drag;
         }
+        if (p.dissolveTimer <= 0) pool.release(id);
         continue;
       }
 
-      if (!p.isStuck && !p.isTrappingPlayer && !p.isCharging) {
-        const hBugStore = this.context.stores.get<HealthBugComponent>("healthBug");
-        if (hBugStore) {
-          let hitRedBug = false;
-          for (const [hBugId, hBug] of hBugStore.entries()) {
-            if (hBug.isWebTrapped || hBug.state === "DEAD") continue;
-            const hBugTrans = transformStore.get(hBugId);
-            if (!hBugTrans) continue;
-
-            const dx = trans.x - hBugTrans.x;
-            const dy = trans.y - hBugTrans.y;
-            const dist = Math.sqrt(dx * dx + dy * dy);
-            const combinedRadius = 0.9 + 2.0;
-
-            if (dist < combinedRadius) {
-              this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-                x: trans.x,
-                y: trans.y,
-                isWall: false
-              });
-
-              if (p.isRed) {
-                hBug.state = "DEAD";
-                hitRedBug = true;
-              } else {
-                hBug.isWebTrapped = true;
-                hBug.stuckToProjectileId = projId;
-              }
-              break;
-            }
-          }
-          if (hitRedBug) {
-            this.pool.release(projId);
-            continue;
-          }
-        }
-
-        const spikeBugStore = this.context.stores.get<SpikeBugComponent>("spikeBug");
-        if (spikeBugStore) {
-          let hitRegistered = false;
-          for (const [sbId, sb] of spikeBugStore.entries()) {
-            const sbTrans = transformStore.get(sbId);
-            if (!sbTrans) continue;
-
-            const halfW = sb.width / 2;
-            const halfH = sb.height / 2;
-            const projRadius = 0.9;
-
-            const overlapX = Math.abs(trans.x - sbTrans.x) <= halfW + projRadius;
-            const overlapY = Math.abs(trans.y - sbTrans.y) <= halfH + projRadius;
-
-            if (overlapX && overlapY) {
-              sb.spikesDisarmed = true;
-              sb.state = "STUCK_SCROLLING";
-
-              p.isStuck = true;
-              p.isStuckToBug = true;
-              p.stickyEntityId = sbId;
-              p.stickyOffsetX = trans.x < sbTrans.x ? -halfW : halfW;
-              p.stickyOffsetY = trans.y - sbTrans.y;
-
-              const vel = this.context.stores
-                .get<KinematicVelocityComponent>("velocity")
-                .get(projId);
-              if (vel) {
-                vel.x = 0;
-                vel.y = 0;
-              }
-
-              trans.qx = 0;
-              trans.qy = 0;
-              trans.qz = 0;
-              trans.qw = 1;
-              trans.prevQx = 0;
-              trans.prevQy = 0;
-              trans.prevQz = 0;
-              trans.prevQw = 1;
-
-              if (mesh.rotationQuaternion) {
-                mesh.rotationQuaternion.set(0, 0, 0, 1);
-              }
-
-              trans.scaleX = 0.24;
-              trans.scaleY = 1.45;
-              trans.scaleZ = 1.45;
-              mesh.scaling.set(0.24, 1.45, 1.45);
-
-              const stuckMat = mesh.getScene().getMaterialByName("webMatStuck");
-              if (stuckMat) {
-                mesh.material = stuckMat;
-              }
-
-              this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-                x: trans.x,
-                y: trans.y,
-                isWall: false
-              });
-
-              hitRegistered = true;
-              break;
-            }
-          }
-          if (hitRegistered) continue;
-        }
-
-        const bugStore = this.context.stores.get<WallBugComponent>("wallBug");
-        if (bugStore) {
-          let hitRegistered = false;
-          for (const [bugId, bug] of bugStore.entries()) {
-            const bugTrans = transformStore.get(bugId);
-            if (!bugTrans) continue;
-
-            const halfW = bug.width / 2;
-            const halfH = bug.height / 2;
-            const projRadius = 0.9;
-
-            const overlapX = Math.abs(trans.x - bugTrans.x) <= halfW + projRadius;
-            const overlapY = Math.abs(trans.y - bugTrans.y) <= halfH + projRadius;
-
-            if (overlapX && overlapY) {
-              const hitLeft = trans.x < bugTrans.x;
-              const hitRight = trans.x > bugTrans.x;
-
-              if (
-                (bug.spikedSide === "LEFT" && hitLeft) ||
-                (bug.spikedSide === "RIGHT" && hitRight)
-              ) {
-                bug.spikesDisarmed = true;
-              }
-
-              p.isStuck = true;
-              p.isStuckToBug = true;
-              p.stickyEntityId = bugId;
-              p.stickyOffsetX = hitLeft ? -halfW : halfW;
-              p.stickyOffsetY = trans.y - bugTrans.y;
-
-              const vel = this.context.stores
-                .get<KinematicVelocityComponent>("velocity")
-                .get(projId);
-              if (vel) {
-                vel.x = 0;
-                vel.y = 0;
-              }
-
-              trans.qx = 0;
-              trans.qy = 0;
-              trans.qz = 0;
-              trans.qw = 1;
-              trans.prevQx = 0;
-              trans.prevQy = 0;
-              trans.prevQz = 0;
-              trans.prevQw = 1;
-
-              if (mesh.rotationQuaternion) {
-                mesh.rotationQuaternion.set(0, 0, 0, 1);
-              }
-
-              trans.scaleX = 0.24;
-              trans.scaleY = 1.45;
-              trans.scaleZ = 1.45;
-              mesh.scaling.set(0.24, 1.45, 1.45);
-
-              const stuckMat = mesh.getScene().getMaterialByName("webMatStuck");
-              if (stuckMat) {
-                mesh.material = stuckMat;
-              }
-
-              this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-                x: trans.x,
-                y: trans.y,
-                isWall: false
-              });
-
-              hitRegistered = true;
-              break;
-            }
-          }
-          if (hitRegistered) continue;
-        }
+      if (p.isCharging) {
+        // Orphaned charge (the attack state stopped feeding it): dissolve.
+        if (p.lifeTime > 0.25) this.dissolve(id, p);
+        continue;
       }
 
       if (p.isTrappingPlayer) {
-        const pTrans = transformStore.get(this.context.refs.player);
-        const pTrav = this.context.stores
-          .get<TraversalStateComponent>("traversal")
-          .get(this.context.refs.player);
-
-        if (!pTrav || !pTrav.isWebTrapped || !pTrans) {
-          this.pool.release(projId);
-          continue;
-        }
-
-        if (pTrav.webFlashTimer !== undefined && pTrav.webFlashTimer > 0) {
-          pTrav.webFlashTimer = Math.max(0, pTrav.webFlashTimer - dt);
-        }
-
-        const start = VISUAL_JUICE_CONFIG.COCOON_COLORS.DECAY_START;
-        const mid = VISUAL_JUICE_CONFIG.COCOON_COLORS.DECAY_MID;
-        const end = VISUAL_JUICE_CONFIG.COCOON_COLORS.DECAY_END;
-
-        const escProgress = pTrav.escapeProgress || 0;
-        const escRequired = pTrav.escapeRequired || 5;
-        const progressRatio = Math.max(0, Math.min(1.0, escProgress / escRequired));
-
-        let rVal: number, gVal: number, bVal: number;
-
-        if (progressRatio >= 1.0) {
-          rVal = 0.0;
-          gVal = 0.0;
-          bVal = 0.0;
-        } else if (progressRatio < 0.5) {
-          const t = progressRatio / 0.5;
-          rVal = start.r + (mid.r - start.r) * t;
-          gVal = start.g + (mid.g - start.g) * t;
-          bVal = start.b + (mid.b - start.b) * t;
-        } else {
-          const t = (progressRatio - 0.5) / 0.5;
-          rVal = mid.r + (end.r - mid.r) * t;
-          gVal = mid.g + (end.g - mid.g) * t;
-          bVal = mid.b + (end.b - mid.b) * t;
-        }
-
-        const flashMax = 0.35;
-        const flashAlpha = pTrav.webFlashTimer !== undefined ? Math.min(1.0, pTrav.webFlashTimer / flashMax) : 0.0;
-
-        if (flashAlpha > 0) {
-          const flashR = 0.01;
-          const flashG = 0.01;
-          const flashB = 0.01;
-          rVal = rVal * (1.0 - flashAlpha) + flashR * flashAlpha;
-          gVal = gVal * (1.0 - flashAlpha) + flashG * flashAlpha;
-          bVal = bVal * (1.0 - flashAlpha) + flashB * flashAlpha;
-        }
-
-        if (this.pool.webMatTrapped) {
-          this.pool.webMatTrapped.albedoColor.set(rVal, gVal, bVal);
-          const emissiveScale = 0.18 * (1.0 - flashAlpha);
-          this.pool.webMatTrapped.emissiveColor.set(rVal * emissiveScale, gVal * emissiveScale, bVal * emissiveScale);
-        }
-
-        const addedSize = Math.min(10.0, ((pTrav.webMass || 1) - 1) * 1.2);
-
-        let targetScaleX = 1.0 + addedSize;
-        let targetScaleY = 1.15 + addedSize;
-        let targetScaleZ = 1.0 + addedSize;
-
-        let offsetX = 0;
-        let offsetY = 0;
-        let scaleModX = 0;
-        let scaleModY = 0;
-        let scaleModZ = 0;
-
-        if (flashAlpha > 0 && pTrav.lastEscapeDirection) {
-          const stretchAmp = 0.55 * flashAlpha;
-          const shiftAmp = 0.45 * flashAlpha;
-
-          if (pTrav.lastEscapeDirection === "LEFT") {
-            offsetX = -shiftAmp;
-            scaleModX = stretchAmp;
-            scaleModY = -stretchAmp * 0.35;
-            scaleModZ = -stretchAmp * 0.35;
-          } else if (pTrav.lastEscapeDirection === "RIGHT") {
-            offsetX = shiftAmp;
-            scaleModX = stretchAmp;
-            scaleModY = -stretchAmp * 0.35;
-            scaleModZ = -stretchAmp * 0.35;
-          } else if (pTrav.lastEscapeDirection === "UP") {
-            offsetY = shiftAmp;
-            scaleModY = stretchAmp;
-            scaleModX = -stretchAmp * 0.35;
-            scaleModZ = -stretchAmp * 0.35;
-          } else if (pTrav.lastEscapeDirection === "DOWN") {
-            offsetY = -shiftAmp;
-            scaleModY = stretchAmp;
-            scaleModX = -stretchAmp * 0.35;
-            scaleModZ = -stretchAmp * 0.35;
-          }
-        }
-
-        if (pTrav.state === "WALL_STICKING") {
-          trans.qx = 0;
-          trans.qy = 0;
-          trans.qz = 0;
-          trans.qw = 1;
-          trans.prevQx = 0;
-          trans.prevQy = 0;
-          trans.prevQz = 0;
-          trans.prevQw = 1;
-
-          if (!mesh.rotationQuaternion) mesh.rotationQuaternion = new BABYLON.Quaternion();
-          mesh.rotationQuaternion.set(0, 0, 0, 1);
-
-          targetScaleX = 0.28 + addedSize * 0.28 + scaleModX;
-          targetScaleY = 2.0 + addedSize + scaleModY;
-          targetScaleZ = 2.0 + addedSize + scaleModZ;
-
-          const wallOffset = pTrav.wallDir * 0.25;
-          trans.x = pTrans.x + wallOffset + offsetX;
-          trans.y = pTrans.y + offsetY;
-          trans.z = pTrans.z;
-          trans.prevX = pTrans.prevX + wallOffset + offsetX;
-          trans.prevY = pTrans.prevY + offsetY;
-          trans.prevZ = pTrans.prevZ;
-
-          if (mesh.material !== this.pool.webMatTrapped) {
-            mesh.material = this.pool.webMatTrapped;
-          }
-        } else {
-          targetScaleX += scaleModX;
-          targetScaleY += scaleModY;
-          targetScaleZ += scaleModZ;
-
-          trans.x = pTrans.x + offsetX;
-          trans.y = pTrans.y + offsetY;
-          trans.z = pTrans.z;
-          trans.prevX = pTrans.prevX + offsetX;
-          trans.prevY = pTrans.prevY + offsetY;
-          trans.prevZ = pTrans.prevZ;
-          trans.qx = pTrans.qx;
-          trans.qy = pTrans.qy;
-          trans.qz = pTrans.qz;
-          trans.qw = pTrans.qw;
-          trans.prevQx = pTrans.prevQx;
-          trans.prevQy = pTrans.prevQy;
-          trans.prevQz = pTrans.prevQz;
-          trans.prevQw = pTrans.prevQw;
-
-          if (!mesh.rotationQuaternion) mesh.rotationQuaternion = new BABYLON.Quaternion();
-          mesh.rotationQuaternion.set(trans.qx, trans.qy, trans.qz, trans.qw);
-
-          if (mesh.material !== this.pool.webMatTrapped) {
-            mesh.material = this.pool.webMatTrapped;
-          }
-        }
-
-        const stiffness = 180;
-        const damping = 15;
-
-        const dx = (trans.scaleX ?? 1.0) - targetScaleX;
-        const ax = -stiffness * dx - damping * (trans.scaleVelX ?? 0);
-        trans.scaleVelX = (trans.scaleVelX ?? 0) + ax * dt;
-        trans.scaleX = (trans.scaleX ?? 1.0) + trans.scaleVelX * dt;
-
-        const dy = (trans.scaleY ?? 1.0) - targetScaleY;
-        const ay = -stiffness * dy - damping * (trans.scaleVelY ?? 0);
-        trans.scaleVelY = (trans.scaleVelY ?? 0) + ay * dt;
-        trans.scaleY = (trans.scaleY ?? 1.0) + trans.scaleVelY * dt;
-
-        const dz = (trans.scaleZ ?? 1.0) - targetScaleZ;
-        const az = -stiffness * dz - damping * (trans.scaleVelZ ?? 0);
-        trans.scaleVelZ = (trans.scaleVelZ ?? 0) + az * dt;
-        trans.scaleZ = (trans.scaleZ ?? 1.0) + trans.scaleVelZ * dt;
-
-        mesh.position.set(trans.x, trans.y, trans.z);
-        mesh.scaling.set(trans.scaleX, trans.scaleY, trans.scaleZ);
-
-        const body = this.pool.getBody(projId);
-        if (body) {
-          this._scratchPos.set(trans.x, trans.y, trans.z);
-          this._scratchRot.set(trans.qx, trans.qy, trans.qz, trans.qw);
-          body.setTargetTransform(this._scratchPos, this._scratchRot);
-        }
-      } else if (p.isStuckOnWall) {
-        trans.y -= currentScrollSpeed * dt;
-        mesh.position.y = trans.y;
-        const body = this.pool.getBody(projId);
-        if (body) {
-          body.setTargetTransform(
-            mesh.position,
-            mesh.rotationQuaternion || BABYLON.Quaternion.Identity()
-          );
-        }
-      } else if (p.isCharging) {
-        if (!isPatrolling) {
-          const reqStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
-          if (reqStore) {
-            const reqId = this.context.world.create();
-            reqStore.add(reqId, {
-              strategy: WEB_SPLAT_STRATEGY,
-              x: trans.x,
-              y: trans.y,
-              z: trans.z
-            });
-          }
-
-          this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, {
-            x: trans.x,
-            y: trans.y,
-            isWall: false
-          });
-
-          this.pool.release(projId);
-          continue;
-        }
-
-        const wId = this.context.refs.weaver;
-        const wTrans = transformStore.get(wId);
-        if (!wTrans) {
-          this.pool.release(projId);
-          continue;
-        }
-        const wNode = this.context.visualQuery.getTransformNode(wId);
-        let tipWorld: BABYLON.Vector3 | null = null;
-
-        if (wNode) {
-          const abdomenNode = wNode.getChildren().find((c) => c.name === "weaver_abdomen");
-          if (abdomenNode && abdomenNode instanceof BABYLON.TransformNode) {
-            const radius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-            const localTip = new BABYLON.Vector3(0, -radius * 0.75, 0);
-            tipWorld = BABYLON.Vector3.TransformCoordinates(localTip, abdomenNode.getWorldMatrix());
-          }
-        }
-
-        if (!tipWorld && wTrans) {
-          const radius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-          tipWorld = getWeaverAbdomenTip(
-            wTrans.x,
-            wTrans.y,
-            wTrans.z,
-            wTrans.qx,
-            wTrans.qy,
-            wTrans.qz,
-            wTrans.qw,
-            radius,
-            1.0
-          );
-        }
-
-        if (tipWorld) {
-          trans.x = tipWorld.x;
-          trans.y = tipWorld.y;
-          trans.z = tipWorld.z;
-          trans.prevX = tipWorld.x;
-          trans.prevY = tipWorld.y;
-          trans.prevZ = tipWorld.z;
-          trans.qx = wTrans.qx;
-          trans.qy = wTrans.qy;
-          trans.qz = wTrans.qz;
-          trans.qw = wTrans.qw;
-          trans.prevQx = wTrans.prevQx;
-          trans.prevQy = wTrans.prevQy;
-          trans.prevQz = wTrans.prevQz;
-          trans.prevQw = wTrans.prevQw;
-
-          if (!mesh.rotationQuaternion) mesh.rotationQuaternion = new BABYLON.Quaternion();
-          mesh.rotationQuaternion.set(trans.qx, trans.qy, trans.qz, trans.qw);
-        }
-
-        const progress = Math.min(1.0, p.lifeTime / WEAVER_AI_TUNING.SHOOT.TELEGRAPH_TIME);
-        const undulateSpeed = 11.0; // rad/s ≈ 1.75 Hz (≤ 2 Hz pulse rule)
-        const undulateAmp = 0.08 * (1.0 - progress);
-        const pulse = 1.0 + Math.sin(p.lifeTime * undulateSpeed) * (0.05 + undulateAmp);
-        const currentBallScale = progress * pulse;
-
-        trans.prevScaleX = trans.scaleX;
-        trans.prevScaleY = trans.scaleY;
-        trans.prevScaleZ = trans.scaleZ;
-        trans.scaleX = currentBallScale;
-        trans.scaleY = currentBallScale;
-        trans.scaleZ = currentBallScale;
-
-        mesh.position.set(trans.x, trans.y, trans.z);
-        mesh.scaling.set(trans.scaleX, trans.scaleY, trans.scaleZ);
-
-        const body = this.pool.getBody(projId);
-        if (body) {
-          this._scratchPos.set(trans.x, trans.y, trans.z);
-          this._scratchRot.set(trans.qx, trans.qy, trans.qz, trans.qw);
-          body.setTargetTransform(this._scratchPos, this._scratchRot);
-        }
-      } else {
-        trans.prevScaleX = trans.scaleX;
-        trans.prevScaleY = trans.scaleY;
-        trans.prevScaleZ = trans.scaleZ;
-
-        const vel = this.context.stores.get<KinematicVelocityComponent>("velocity").get(projId) || {
-          x: 0,
-          y: 0
-        };
-        const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y);
-
-        if (speed > 0.1) {
-          const angle = Math.atan2(vel.y, vel.x) - Math.PI / 2;
-          if (!mesh.rotationQuaternion) mesh.rotationQuaternion = new BABYLON.Quaternion();
-          BABYLON.Quaternion.RotationAxisToRef(BABYLON.Axis.Z, angle, mesh.rotationQuaternion);
-          trans.qx = mesh.rotationQuaternion.x;
-          trans.qy = mesh.rotationQuaternion.y;
-          trans.qz = mesh.rotationQuaternion.z;
-          trans.qw = mesh.rotationQuaternion.w;
-        }
-
-        const baseScale = 0.85;
-        const stretchAmount = Math.min(1.8, speed * 0.045);
-        trans.scaleX = baseScale * Math.max(0.3, 1.0 - stretchAmount * 0.35);
-        trans.scaleY = baseScale * (1.0 + stretchAmount);
-        trans.scaleZ = baseScale * Math.max(0.3, 1.0 - stretchAmount * 0.35);
-
-        mesh.position.set(trans.x, trans.y, trans.z);
-        mesh.scaling.set(trans.scaleX, trans.scaleY, trans.scaleZ);
-
-        const body = this.pool.getBody(projId);
-        if (body) {
-          this._scratchPos.set(trans.x, trans.y, trans.z);
-          this._scratchRot.set(trans.qx, trans.qy, trans.qz, trans.qw);
-          body.setTargetTransform(this._scratchPos, this._scratchRot);
-        }
+        this.updateTrap(id, p, t, dt);
+        continue;
       }
 
+      if (p.isStuckToBug && p.stickyEntityId !== undefined) {
+        const bugT = transforms.get(p.stickyEntityId);
+        if (!bugT) {
+          pool.release(id);
+          continue;
+        }
+        p.stuckTime += dt;
+        t.x = bugT.x + (p.stickyOffsetX || 0);
+        t.y = bugT.y + (p.stickyOffsetY || 0);
+        t.prevX = bugT.prevX + (p.stickyOffsetX || 0);
+        t.prevY = bugT.prevY + (p.stickyOffsetY || 0);
+        continue;
+      }
+
+      if (p.isStuckOnWall) {
+        p.stuckTime += dt;
+        t.y -= scroll * dt;
+        if (t.y < WEAVER_SHOTS.OFFSCREEN_MIN_Y) pool.release(id);
+        continue;
+      }
+
+      // In flight.
+      if (this.collideBugs(id, p, t)) continue;
+      const v = this.vel(id);
+      if (v) {
+        const s = Math.hypot(v.x, v.y);
+        if (s > 0.1) this.orient(t, v.x / s, v.y / s);
+        // Gentle stretch along the travel axis (local Y) with speed.
+        const stretch = Math.min(0.35, s * 0.012);
+        t.scaleX = 1 - stretch * 0.3;
+        t.scaleY = 1 + stretch;
+        t.scaleZ = 1 - stretch * 0.3;
+      }
+      pool.visuals.animate(slot, simTime, reducedMotion);
       if (
-        (!p.isTrappingPlayer && trans.y < ARENA_CONFIG.PROJECTILE.OFFSCREEN_MIN_Y) ||
-        (!p.isTrappingPlayer && trans.y > ARENA_CONFIG.PROJECTILE.OFFSCREEN_MAX_Y) ||
-        (!p.isTrappingPlayer && p.lifeTime > WEAVER_AI_TUNING.SHOOT.MAX_LIFE)
+        t.y < WEAVER_SHOTS.OFFSCREEN_MIN_Y ||
+        t.y > WEAVER_SHOTS.OFFSCREEN_MAX_Y ||
+        p.lifeTime > WEAVER_SHOTS.MAX_LIFE
       ) {
-        this.pool.release(projId);
+        pool.release(id);
       }
     }
+  }
+
+  // ===========================================================================
+  // Internals
+  // ===========================================================================
+
+  private updateTrap(id: EntityId, p: ProjectileComponent, t: TransformComponent, dt: number): void {
+    const ctx = this.context;
+    const pT = this.trans(ctx.refs.player);
+    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(ctx.refs.player);
+    if (!pT || !trav || !trav.isWebTrapped) {
+      this.dissolve(id, p, 0.2);
+      return;
+    }
+    if (trav.webFlashTimer !== undefined && trav.webFlashTimer > 0) {
+      trav.webFlashTimer = Math.max(0, trav.webFlashTimer - dt);
+    }
+    const flash = trav.webFlashTimer !== undefined ? Math.min(1, trav.webFlashTimer / 0.35) : 0;
+    const progress = (trav.escapeProgress || 0) / Math.max(1, trav.escapeRequired || WEAVER_SHOTS.ESCAPE_BASE);
+    this.pool?.visuals.setTrappedProgress(progress, flash);
+
+    const added = Math.min(10, ((trav.webMass || 1) - 1) * 1.2);
+    let tx = 1 + added;
+    let ty = 1.15 + added;
+    let tz = 1 + added;
+    let ox = 0;
+    let oy = 0;
+    if (flash > 0 && trav.lastEscapeDirection) {
+      const stretch = 0.55 * flash;
+      const shift = 0.45 * flash;
+      switch (trav.lastEscapeDirection) {
+        case "LEFT": ox = -shift; tx += stretch; ty -= stretch * 0.35; tz -= stretch * 0.35; break;
+        case "RIGHT": ox = shift; tx += stretch; ty -= stretch * 0.35; tz -= stretch * 0.35; break;
+        case "UP": oy = shift; ty += stretch; tx -= stretch * 0.35; tz -= stretch * 0.35; break;
+        case "DOWN": oy = -shift; ty += stretch; tx -= stretch * 0.35; tz -= stretch * 0.35; break;
+        default: break;
+      }
+    }
+    if (trav.state === "WALL_STICKING") {
+      const wallOffset = trav.wallDir * 0.25;
+      t.x = pT.x + wallOffset + ox;
+      t.y = pT.y + oy;
+      t.prevX = pT.prevX + wallOffset + ox;
+      t.prevY = pT.prevY + oy;
+      t.qx = 0;
+      t.qy = 0;
+      t.qz = 0;
+      t.qw = 1;
+      t.prevQx = 0;
+      t.prevQy = 0;
+      t.prevQz = 0;
+      t.prevQw = 1;
+      tx = 0.28 + added * 0.28 + (tx - 1 - added);
+      ty = 2.0 + added + (ty - 1.15 - added);
+      tz = 2.0 + added + (tz - 1 - added);
+    } else {
+      t.x = pT.x + ox;
+      t.y = pT.y + oy;
+      t.prevX = pT.prevX + ox;
+      t.prevY = pT.prevY + oy;
+      t.qx = pT.qx;
+      t.qy = pT.qy;
+      t.qz = pT.qz;
+      t.qw = pT.qw;
+      t.prevQx = pT.prevQx;
+      t.prevQy = pT.prevQy;
+      t.prevQz = pT.prevQz;
+      t.prevQw = pT.prevQw;
+    }
+    // Critically-damped-ish spring toward the target scale.
+    const k = 180;
+    const c = 15;
+    t.scaleVelX = (t.scaleVelX ?? 0) + (-k * ((t.scaleX ?? 1) - tx) - c * (t.scaleVelX ?? 0)) * dt;
+    t.scaleVelY = (t.scaleVelY ?? 0) + (-k * ((t.scaleY ?? 1) - ty) - c * (t.scaleVelY ?? 0)) * dt;
+    t.scaleVelZ = (t.scaleVelZ ?? 0) + (-k * ((t.scaleZ ?? 1) - tz) - c * (t.scaleVelZ ?? 0)) * dt;
+    t.scaleX = (t.scaleX ?? 1) + t.scaleVelX * dt;
+    t.scaleY = (t.scaleY ?? 1) + t.scaleVelY * dt;
+    t.scaleZ = (t.scaleZ ?? 1) + t.scaleVelZ * dt;
+  }
+
+  /** Shots stick to grubs and climbers and web up lanterns (existing behaviour, by variant). */
+  private collideBugs(id: EntityId, p: ProjectileComponent, t: TransformComponent): boolean {
+    const ctx = this.context;
+    const transforms = ctx.stores.get<TransformComponent>("transform");
+    const R = WEAVER_SHOTS.RADIUS;
+
+    const hBugs = ctx.stores.get<HealthBugComponent>("healthBug");
+    if (hBugs) {
+      for (const [hId, h] of hBugs.entries()) {
+        if (h.isWebTrapped || h.state === "DEAD") continue;
+        const hT = transforms.get(hId);
+        if (!hT) continue;
+        if (Math.hypot(t.x - hT.x, t.y - hT.y) < R + 2.0) {
+          ctx.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: false });
+          if (p.variant === "THORNWEB") {
+            h.state = "DEAD";
+            this.dissolve(id, p, 0.12);
+          } else {
+            h.isWebTrapped = true;
+            h.stuckToProjectileId = id;
+          }
+          return p.variant === "THORNWEB";
+        }
+      }
+    }
+
+    const sBugs = ctx.stores.get<SpikeBugComponent>("spikeBug");
+    if (sBugs) {
+      for (const [sId, sb] of sBugs.entries()) {
+        const sT = transforms.get(sId);
+        if (!sT) continue;
+        const hw = sb.width / 2;
+        const hh = sb.height / 2;
+        if (Math.abs(t.x - sT.x) <= hw + R && Math.abs(t.y - sT.y) <= hh + R) {
+          sb.spikesDisarmed = true;
+          sb.state = "STUCK_SCROLLING";
+          this.stickToBug(id, p, t, sId, sT, hw);
+          return true;
+        }
+      }
+    }
+
+    const wBugs = ctx.stores.get<WallBugComponent>("wallBug");
+    if (wBugs) {
+      for (const [bId, bug] of wBugs.entries()) {
+        const bT = transforms.get(bId);
+        if (!bT) continue;
+        const hw = bug.width / 2;
+        const hh = bug.height / 2;
+        if (Math.abs(t.x - bT.x) <= hw + R && Math.abs(t.y - bT.y) <= hh + R) {
+          const hitLeft = t.x < bT.x;
+          if ((bug.spikedSide === "LEFT" && hitLeft) || (bug.spikedSide === "RIGHT" && !hitLeft)) {
+            bug.spikesDisarmed = true;
+          }
+          this.stickToBug(id, p, t, bId, bT, hw);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private stickToBug(
+    id: EntityId,
+    p: ProjectileComponent,
+    t: TransformComponent,
+    bugId: EntityId,
+    bugT: TransformComponent,
+    halfW: number
+  ): void {
+    p.isStuck = true;
+    p.isStuckToBug = true;
+    p.stuckTime = 0;
+    p.stickyEntityId = bugId;
+    p.stickyOffsetX = t.x < bugT.x ? -halfW : halfW;
+    p.stickyOffsetY = t.y - bugT.y;
+    const v = this.vel(id);
+    if (v) {
+      v.x = 0;
+      v.y = 0;
+    }
+    this.flatten(t, t.x, t.y);
+    this.setStuckLook(id, p);
+    this.context.broker.publish(GameEvent.PROJECTILE_IMPACT, { x: t.x, y: t.y, isWall: false });
+  }
+
+  private setStuckLook(id: EntityId, p: ProjectileComponent): void {
+    const slot = this.pool?.slot(id);
+    if (slot) this.pool!.visuals.setLook(slot, p.variant === "THORNWEB" ? "STUCK_THORN" : "STUCK_GAUZE");
+  }
+
+  /** A splat on a surface: thin along x, wide in y/z. */
+  private flatten(t: TransformComponent, x: number, y: number): void {
+    t.x = x;
+    t.prevX = x;
+    t.y = y;
+    t.qx = 0;
+    t.qy = 0;
+    t.qz = 0;
+    t.qw = 1;
+    t.prevQx = 0;
+    t.prevQy = 0;
+    t.prevQz = 0;
+    t.prevQw = 1;
+    t.scaleX = 0.24;
+    t.scaleY = 1.45;
+    t.scaleZ = 1.45;
+    t.prevScaleX = 0.24;
+    t.prevScaleY = 1.45;
+    t.prevScaleZ = 1.45;
+  }
+
+  private launch(id: EntityId, p: ProjectileComponent, dirX: number, dirY: number, speed: number): void {
+    const v = this.vel(id);
+    const l = Math.hypot(dirX, dirY) || 1;
+    if (v) {
+      v.x = (dirX / l) * speed;
+      v.y = (dirY / l) * speed;
+      p.fallbackX = v.x;
+      p.fallbackY = v.y;
+    }
+    const t = this.trans(id);
+    if (t) {
+      this.orient(t, dirX / l, dirY / l);
+      t.prevQx = t.qx;
+      t.prevQy = t.qy;
+      t.prevQz = t.qz;
+      t.prevQw = t.qw;
+    }
+  }
+
+  /** Rotation about Z so local +Y points along (dx, dy). Allocation-free. */
+  private orient(t: TransformComponent, dx: number, dy: number): void {
+    const angle = Math.atan2(dy, dx) - Math.PI / 2;
+    const h = angle * 0.5;
+    t.qx = 0;
+    t.qy = 0;
+    t.qz = Math.sin(h);
+    t.qw = Math.cos(h);
+  }
+
+  private push(entity: EntityId, dirX: number, dirY: number, force: number): void {
+    this.context.commands.dispatch({
+      type: "APPLY_IMPULSE",
+      entityId: entity,
+      x: dirX * force,
+      y: dirY * force,
+      z: 0
+    });
+  }
+
+  private dissolve(id: EntityId, p: ProjectileComponent, time: number = WEAVER_SHOTS.DISSOLVE_TIME): void {
+    if (!p.isActive) return;
+    p.isCharging = false;
+    p.isTrappingPlayer = false;
+    p.dissolveTimer = Math.max(0.05, time);
+    const v = this.vel(id);
+    if (v && p.isStuck) {
+      v.x = 0;
+      v.y = 0;
+    }
+  }
+
+  private findCharging(attackId: number): EntityId {
+    if (!this.pool) return -1;
+    const ids = this.pool.getEntities();
+    for (let i = 0; i < ids.length; i++) {
+      const p = this.proj(ids[i]);
+      if (p && p.isActive && p.isCharging && p.attackId === attackId && p.dissolveTimer <= 0) return ids[i];
+    }
+    return -1;
+  }
+
+  private resetAll(): void {
+    this.pool?.reset();
+    this.webImmunity = 0;
+    this.wasTrapped = false;
+  }
+
+  private proj(id: EntityId): ProjectileComponent | undefined {
+    return this.context.stores.get<ProjectileComponent>("projectile").get(id);
+  }
+
+  private trans(id: EntityId): TransformComponent | undefined {
+    return this.context.stores.get<TransformComponent>("transform").get(id);
+  }
+
+  private vel(id: EntityId): KinematicVelocityComponent | undefined {
+    return this.context.stores.get<KinematicVelocityComponent>("velocity").get(id);
   }
 
   public dispose(): void {
     this._tracker.clear();
-    if (this.pool) this.pool.dispose();
+    this.pool?.dispose();
+    this.pool = null;
   }
 }

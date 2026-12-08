@@ -1,3 +1,14 @@
+/**
+ * Weaver kinematics (owner WP2). Turns velocity into the kinematic target the
+ * commit system applies, against the analytic shaft (walls at ±15, the
+ * ceiling line, the visible floor). No physics raycasts: the arena is a
+ * box, and analytic tests are deterministic.
+ *
+ * PATROL: the sweep helper owns vel.x and turns at the ±9.8 body clamp (HOLD
+ * = the crit window). Otherwise: integrate the brain's velocity, clamp x to the
+ * wall-contact line (±10.6), y between the visible floor (or anywhere while
+ * DYING) and the intro parking height.
+ */
 import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
 import { SystemContext } from "../../core/engine/SystemContext";
@@ -7,221 +18,86 @@ import {
   TransformComponent,
   KinematicTargetComponent,
   WeaverAIComponent,
-  HealthComponent,
-  WeaverSweepComponent,
-  ActorCosmeticComponent
+  WeaverSweepComponent
 } from "../../core/ecs/Components";
 import { ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { WEAVER_MOTION } from "../../core/config/weaverAttacks";
 import { GameEvent } from "../../core/events/GameEvents";
 import { WeaverSweepHelper } from "./WeaverSweepHelper";
-import { SpatialQueryService } from "../../physics/systems/SpatialQueryService";
-import { ISpatialQueryService } from "../../contracts/ISpatialQuery";
-import * as BABYLON from "@babylonjs/core";
 
 export class WeaverTraversalSystem implements ISystem {
   readonly phase = SystemPhase.Kinematics;
-  private queryService: ISpatialQueryService;
+  private readonly wallPayload = { x: 0, y: 0, wallNormalX: 0 };
 
-  constructor(private context: SystemContext) {
-    this.queryService = new SpatialQueryService(this.context);
-  }
+  constructor(private context: SystemContext) {}
 
   public update(dt: number): void {
-    const vel = this.context.stores
-      .get<KinematicVelocityComponent>("velocity")
-      .get(this.context.refs.weaver);
-    const trav = this.context.stores
-      .get<WeaverTraversalComponent>("weaverTraversal")
-      .get(this.context.refs.weaver);
-    const trans = this.context.stores
-      .get<TransformComponent>("transform")
-      .get(this.context.refs.weaver);
-    const target = this.context.stores
-      .get<KinematicTargetComponent>("target")
-      .get(this.context.refs.weaver);
-    const ai = this.context.stores.get<WeaverAIComponent>("weaverAI").get(this.context.refs.weaver);
-    const health = this.context.stores.get<HealthComponent>("health").get(this.context.refs.weaver);
-    const sweepStore = this.context.stores.get<WeaverSweepComponent>("weaverSweep");
+    const id = this.context.refs.weaver;
+    const stores = this.context.stores;
+    const vel = stores.get<KinematicVelocityComponent>("velocity").get(id);
+    const trav = stores.get<WeaverTraversalComponent>("weaverTraversal").get(id);
+    const trans = stores.get<TransformComponent>("transform").get(id);
+    const target = stores.get<KinematicTargetComponent>("target").get(id);
+    const ai = stores.get<WeaverAIComponent>("weaverAI").get(id);
+    if (!vel || !trav || !trans || !target || !ai) return;
 
-    if (!vel || !trav || !trans || !target) return;
+    const sweepStore = stores.get<WeaverSweepComponent>("weaverSweep");
+    const R = WEAVER_MOTION.BODY_RADIUS;
 
-    const isStriking = ai && ai.state === "STRIKING";
-    const isPatrolling = ai && ai.state === "PATROLLING";
-    let sState = sweepStore.get(this.context.refs.weaver);
-
-    const scene = this.context.visualQuery.getScene();
-    const physicsEngine = scene?.getPhysicsEngine();
-    const concreteEngine = physicsEngine ? (physicsEngine as BABYLON.PhysicsEngine) : null;
-
-    if (isPatrolling) {
-      if (!sState) {
-        const dir = vel.x >= 0 ? 1 : -1;
-        sState = {
-          phase: "SWEEP",
-          timer: 0.0,
-          direction: dir
-        };
-        sweepStore.add(this.context.refs.weaver, sState);
+    if (ai.sweepActive) {
+      let sweep = sweepStore.get(id);
+      if (!sweep) {
+        sweep = { phase: "SWEEP", timer: 0, direction: vel.x >= 0 ? 1 : -1 };
+        sweepStore.add(id, sweep);
       }
-
-      WeaverSweepHelper.updateSweepPhase(dt, sState, health, vel, trans);
-
-      if (sState.phase === "SWEEP" || sState.phase === "LAUNCH") {
-        let nextX = trans.x + vel.x * dt;
-        let hitWallNormal = 0;
-
-        if (concreteEngine && Math.abs(vel.x) > 0.001) {
-          const checkLength = Math.max(0.1, Math.abs(vel.x) * dt);
-          const startX = trans.x + sState.direction * ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-
-          const hitResult = this.queryService.castHorizontalRay(
-            startX,
-            trans.y,
-            sState.direction,
-            checkLength
-          );
-
-          if (hitResult.hasHit) {
-            hitWallNormal = Math.sign(hitResult.hitNormalX);
-            nextX = hitResult.hitPointX - sState.direction * ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-          }
-        } else {
-          const fallbackLimit =
-            ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH - ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-          if (nextX >= fallbackLimit) {
-            nextX = fallbackLimit;
-            hitWallNormal = -1;
-          } else if (nextX <= -fallbackLimit) {
-            nextX = -fallbackLimit;
-            hitWallNormal = 1;
-          }
-        }
-
-        if (hitWallNormal !== 0) {
-          this.context.broker.publish(GameEvent.WEAVER_WALL_HIT, {
-            x: nextX,
-            y: trans.y,
-            wallNormalX: hitWallNormal
-          });
-
-          WeaverSweepHelper.handleWallImpact(sState, vel, trans, hitWallNormal);
-        }
-
-        target.x = nextX;
-        target.y = ARENA_CONFIG.VERTICAL.WEAVER_CEILING_Y;
-        target.active = true;
-      } else if (sState.phase === "HOLD") {
-        target.y = ARENA_CONFIG.VERTICAL.WEAVER_CEILING_Y;
-        target.active = true;
+      WeaverSweepHelper.updateSweepPhase(dt, sweep, ai.sweepSpeed ?? 4.5, vel, trans);
+      let nextX = trans.x + vel.x * dt;
+      const clamp = WEAVER_MOTION.BODY_X_CLAMP;
+      if (Math.abs(nextX) >= clamp && sweep.phase !== "HOLD" && Math.sign(vel.x) === Math.sign(nextX)) {
+        nextX = Math.sign(nextX) * clamp;
+        const normal = nextX > 0 ? -1 : 1;
+        WeaverSweepHelper.handleWallImpact(sweep, vel, trans, normal, ai.sweepHold ?? WEAVER_MOTION.DEFAULT_HOLD);
+        const p = this.wallPayload;
+        p.x = nextX;
+        p.y = trans.y;
+        p.wallNormalX = normal;
+        this.context.broker.publish(GameEvent.WEAVER_WALL_HIT, p);
       }
+      target.x = Math.max(-clamp, Math.min(clamp, nextX));
+      // Hold the ceiling line.
+      target.y = trans.y + (WEAVER_MOTION.CEILING_Y - trans.y) * Math.min(1, dt * 8);
     } else {
+      if (sweepStore.get(id)) sweepStore.remove(id);
       target.x = trans.x + vel.x * dt;
       target.y = trans.y + vel.y * dt;
-      target.active = true;
-      sweepStore.remove(this.context.refs.weaver);
     }
 
-    let isGrounded = false;
-    let isWallClinging = false;
-    let wallNormalX = 0;
-
-    if (concreteEngine) {
-      if (Math.abs(vel.x) > 0.01) {
-        const dirX = Math.sign(vel.x);
-        const checkLength = Math.max(0.1, Math.abs(vel.x) * dt);
-        const startX = trans.x + dirX * ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-
-        const hitResult = this.queryService.castHorizontalRay(startX, target.y, dirX, checkLength);
-
-        if (hitResult.hasHit) {
-          target.x = hitResult.hitPointX - dirX * ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-          if (vel.x * dirX > 0) vel.x = 0;
-        }
-      }
-
-      const checkLengthDown = Math.max(0.1, Math.max(0, -vel.y) * dt);
-      const startY = trans.y - ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-
-      const floorHitResult = this.queryService.castVerticalRay(
-        target.x,
-        startY,
-        -1,
-        checkLengthDown
-      );
-
-      if (floorHitResult.hasHit && !isStriking) {
-        isGrounded = true;
-        target.y = floorHitResult.hitPointY + ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
+    const wallX = WEAVER_MOTION.WALL_CONTACT_X;
+    if (target.x > wallX) {
+      target.x = wallX;
+      if (vel.x > 0) vel.x = 0;
+    } else if (target.x < -wallX) {
+      target.x = -wallX;
+      if (vel.x < 0) vel.x = 0;
+    }
+    const ceiling = WEAVER_MOTION.INTRO_PARK_Y + 2;
+    if (target.y > ceiling) {
+      target.y = ceiling;
+      if (vel.y > 0) vel.y = 0;
+    }
+    let grounded = false;
+    if (!ai.allowFall) {
+      const floor = Math.max(ai.floorY ?? ARENA_CONFIG.VERTICAL.FLOOR_Y + R, ARENA_CONFIG.VERTICAL.FLOOR_Y + R);
+      if (target.y < floor) {
+        target.y = floor;
         if (vel.y < 0) vel.y = 0;
-      }
-
-      const wallClingResult = this.queryService.checkAabbWallCling(
-        target.x,
-        target.y,
-        ARENA_CONFIG.ENTITY.WEAVER_RADIUS
-      );
-      isWallClinging = wallClingResult.isWallClinging;
-      wallNormalX = wallClingResult.wallNormalX;
-    } else {
-      const wallLimitFallback =
-        ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH - ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-      if (target.x > wallLimitFallback && (!sState || sState.phase !== "HOLD")) {
-        target.x = wallLimitFallback;
-        if (vel.x > 0) vel.x = 0;
-      } else if (target.x < -wallLimitFallback && (!sState || sState.phase !== "HOLD")) {
-        target.x = -wallLimitFallback;
-        if (vel.x < 0) vel.x = 0;
-      }
-
-      const ceilingLimit = ARENA_CONFIG.VERTICAL.CEILING_Y;
-      const floorLimit = isStriking
-        ? ARENA_CONFIG.VERTICAL.FLOOR_Y - 70.0
-        : ARENA_CONFIG.VERTICAL.FLOOR_Y;
-      if (target.y > ceilingLimit) {
-        target.y = ceilingLimit;
-        if (vel.y > 0) vel.y = 0;
-      } else if (target.y < floorLimit) {
-        target.y = floorLimit;
-        if (vel.y < 0) vel.y = 0;
-        isGrounded = !isStriking;
-      } else {
-        const wallThreshold = wallLimitFallback - 0.2;
-        if (Math.abs(target.x) >= wallThreshold) {
-          isWallClinging = true;
-          wallNormalX = target.x > 0 ? -1 : 1;
-        }
+        grounded = true;
       }
     }
+    target.active = true;
 
-    trav.isGrounded = isGrounded;
-    trav.isWallClinging = isWallClinging;
-    trav.wallNormalX = wallNormalX;
-
-    if (trans) {
-      if (isPatrolling && sState && sState.phase === "HOLD") {
-        target.x = sState.direction * (ARENA_CONFIG.ENTITY.WEAVER_RADIUS - 15.0);
-      }
-    }
-
-    const cosmeticStore = this.context.stores.get<ActorCosmeticComponent>("cosmetic");
-    const cosmetic = cosmeticStore ? cosmeticStore.get(this.context.refs.weaver) : undefined;
-    if (cosmetic && ai) {
-      if (ai.state !== "DEFEATED") {
-        if (trav.isWallClinging) {
-          const breath = ai.state === "PATROLLING" ? Math.sin(ai.timeInState * 10.0) * 0.015 : 0.0;
-          cosmetic.targetScaleX = 0.75 + breath;
-          cosmetic.targetScaleY = 1.15 - breath * 0.5;
-          cosmetic.targetScaleZ = 1.15 - breath * 0.5;
-          cosmetic.wobbleAngle = 0.0;
-          cosmetic.rotationAngle = 0.0;
-        } else if (trav.isGrounded) {
-          cosmetic.targetScaleY = 0.75;
-          cosmetic.targetScaleX = 1.15;
-          cosmetic.targetScaleZ = 1.15;
-          cosmetic.wobbleAngle = 0.0;
-          cosmetic.rotationAngle = 0.0;
-        }
-      }
-    }
+    trav.isGrounded = grounded;
+    trav.isWallClinging = Math.abs(target.x) >= wallX - 0.05;
+    trav.wallNormalX = trav.isWallClinging ? (target.x > 0 ? -1 : 1) : 0;
   }
 }
