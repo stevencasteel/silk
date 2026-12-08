@@ -60,7 +60,7 @@ function renderCap(c: Cap, i: number): ReactNode {
   );
 }
 
-export function useDeviceFamily(): { device: Device; family: PadFamily; arrows: boolean } {
+function useDeviceFamily(): { device: Device; family: PadFamily; arrows: boolean } {
   const device = useInputDevice((s) => s.device);
   const detected = useInputDevice((s) => s.family);
   const arrows = useInputDevice((s) => s.arrows);

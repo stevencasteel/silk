@@ -204,7 +204,7 @@ export class SynthBank {
   }
 
   /** Low thud (05 THUD, 70–90 Hz, decay 0.15). */
-  thud(t: number, hz: number, lin: number, s: Send, decay = S.THUD.decay): void {
+  thud(t: number, hz: number, lin: number, s: Send, decay: number = S.THUD.decay): void {
     const v = this.subP.take(t, decay + 0.1);
     v.strip.set(t, lin, s.pan, s.shaft, s.slap, "lowpass", s.lpf);
     v.node.octaves = S.THUD.octaves;
@@ -228,7 +228,7 @@ export class SynthBank {
   }
 
   /** Chitin crack (05 CRACK: white burst → BP 2.5 kHz Q 2). */
-  crack(t: number, lin: number, s: Send, decay = S.CRACK.decay): void {
+  crack(t: number, lin: number, s: Send, decay: number = S.CRACK.decay): void {
     this.noise(t, false, lin, s, 0.001, decay, "bandpass", S.CRACK.bp, S.CRACK.q);
   }
 
