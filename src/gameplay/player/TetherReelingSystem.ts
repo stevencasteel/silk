@@ -1,86 +1,103 @@
-import { ISystem, IInitializable, IDisposable } from "../../contracts/ISystem";
+import type { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
-import { SystemContext } from "../../core/engine/SystemContext";
-import {
+import type { SystemContext } from "../../core/engine/SystemContext";
+import type {
   TetherComponent,
   TraversalStateComponent,
   InputIntentComponent,
   KinematicTargetComponent
 } from "../../core/ecs/Components";
 import { GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
-import { solveSpringDamper, SubscriptionTracker } from "../../core/utils/EngineUtils";
-import { GameEvent } from "../../core/events/GameEvents";
+import { ATTACK } from "../../core/config/attack";
+import type { AttackStateSystem } from "./attack/AttackStateSystem";
 
-export class TetherReelingSystem implements ISystem, IInitializable, IDisposable {
+/**
+ * Rope length (01 §3, §4). Rope length no longer sets power: it sets flight
+ * time, and flight time sets crit odds.
+ *   FREE / TUMBLE / DROP / HOP / FRAY: W reels in at 16 u/s, S pays out at 10.
+ *   Gripping: the rest length is frozen at the grip (the wall state tows).
+ *   LOOSE / STRIKE: the rope reels in behind the strike (ratchet), so a miss
+ *     snaps taut just past the anchor (whip-catch).
+ *   REBOUND: auto-reel toward REBOUND_REEL_TARGET at REBOUND_REEL_SPEED.
+ *   `externalReel` (Weaver GATHER, defeat wrap) overrides everything (07 §4.6).
+ * Owner: WP1.
+ */
+export class TetherReelingSystem implements ISystem {
   readonly phase = SystemPhase.Kinematics;
-  private _tracker = new SubscriptionTracker();
 
-  constructor(private context: SystemContext) {}
-
-  public init(): void {
-    // MAIN GAMEPLAY LOOP: When Weaver is damaged, reel player back to 0% slack (baseline)
-    this._tracker.add(
-      this.context.broker.subscribe(GameEvent.WEAVER_DAMAGED, () => {
-        const tether = this.context.stores.get<TetherComponent>("tether").get(this.context.refs.player);
-        if (tether) {
-          tether.desiredLength = GAMEPLAY_TUNING.REEL.MIN_LENGTH;
-        }
-      })
-    );
-  }
+  constructor(
+    private readonly context: SystemContext,
+    private readonly controller: AttackStateSystem
+  ) {}
 
   public update(dt: number): void {
-    const tether = this.context.stores.get<TetherComponent>("tether").get(this.context.refs.player);
-    const trav = this.context.stores.get<TraversalStateComponent>("traversal").get(this.context.refs.player);
+    const ctx = this.context;
+    const pid = ctx.refs.player;
+    const tether = ctx.stores.get<TetherComponent>("tether").get(pid);
+    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(pid);
+    const a = this.controller.attack;
+    if (!tether || !trav || !a || !tether.isAttached) return;
 
-    if (!tether || !trav) return;
+    const reel = GAMEPLAY_TUNING.REEL;
+    const ext = tether.externalReel;
+    if (ext.active) {
+      const L = Math.max(ext.min, tether.maxLength - ext.speed * dt);
+      tether.maxLength = L;
+      tether.desiredLength = L;
+      tether.reelVelocity = -ext.speed;
+      a.restLength = L;
+      return;
+    }
 
-    const reelConfig = GAMEPLAY_TUNING.REEL;
-    const isWebTrapped = !!trav.isWebTrapped;
-
-    const input = this.context.stores.get<InputIntentComponent>("input").get(this.context.refs.player);
-    const target = this.context.stores.get<KinematicTargetComponent>("target").get(this.context.refs.player);
-
-    const isPressingUp = input && input.y > 0;
-
-    if (isPressingUp && !isWebTrapped && target) {
-      // Manual Reel-In: Shortens the limit based on input intent
-      const minPossibleLength = Math.max(
-        reelConfig.MIN_LENGTH,
-        Math.abs(target.x - tether.anchorX) + reelConfig.MIN_LENGTH_OFFSET
-      );
-
-      tether.desiredLength = Math.max(minPossibleLength, tether.desiredLength - reelConfig.MANUAL_IN_SPEED * dt);
-      tether.maxLength = Math.max(minPossibleLength, tether.maxLength - reelConfig.MANUAL_IN_SPEED * dt);
-      tether.reelVelocity = -reelConfig.MANUAL_IN_SPEED;
-    } else {
-      // AUTO-SLACK REMOVED: Players now retain whatever slack they have earned during flings/swings.
-      // We only clamp the desiredLength to absolute system limits.
-      tether.desiredLength = Math.max(
-        reelConfig.MIN_LENGTH,
-        Math.min(reelConfig.MAX_LENGTH, tether.desiredLength)
-      );
-
-      // Smoothly LERP the physical maxLength toward the desired target via spring-damper
-      if (Math.abs(tether.maxLength - tether.desiredLength) > 0.01) {
-        const springResult = solveSpringDamper(
-          tether.maxLength,
-          tether.desiredLength,
-          tether.reelVelocity,
-          dt,
-          reelConfig.SPRING_STIFFNESS,
-          reelConfig.SPRING_DAMPING
-        );
-        tether.maxLength = springResult.value;
-        tether.reelVelocity = springResult.velocity;
-      } else {
-        tether.maxLength = tether.desiredLength;
-        tether.reelVelocity = 0;
+    let L = tether.maxLength;
+    let v = 0;
+    switch (a.phase) {
+      case "DRAW":
+      case "READY":
+      case "STRAINED":
+      case "HIT":
+      case "MISS":
+      case "TRAPPED":
+        break;
+      case "LOOSE":
+      case "STRIKE":
+        if (tether.currentLength < L) {
+          v = (tether.currentLength - L) / Math.max(dt, 1e-6);
+          L = Math.max(reel.MIN_LENGTH, tether.currentLength);
+        }
+        break;
+      case "REBOUND": {
+        const goal = ATTACK.REBOUND_REEL_TARGET;
+        const step = ATTACK.REBOUND_REEL_SPEED * dt;
+        if (L < goal) {
+          L = Math.min(goal, L + step);
+          v = ATTACK.REBOUND_REEL_SPEED;
+        } else if (L > goal) {
+          L = Math.max(goal, L - step);
+          v = -ATTACK.REBOUND_REEL_SPEED;
+        }
+        break;
+      }
+      default: {
+        if (this.controller.inputLocked()) break;
+        const input = ctx.stores.get<InputIntentComponent>("input").get(pid);
+        const target = ctx.stores.get<KinematicTargetComponent>("target").get(pid);
+        if (!input || !target) break;
+        if (input.y > 0) {
+          const minLen = Math.max(reel.MIN_LENGTH, Math.abs(target.x - tether.anchorX) + reel.MIN_LENGTH_OFFSET);
+          if (L > minLen) {
+            L = Math.max(minLen, L - ATTACK.AIR_REEL_IN * input.y * dt);
+            v = -ATTACK.AIR_REEL_IN;
+          }
+        } else if (input.y < 0) {
+          L = Math.min(reel.MAX_LENGTH, L - ATTACK.AIR_PAY_OUT * input.y * dt);
+          v = ATTACK.AIR_PAY_OUT;
+        }
+        break;
       }
     }
-  }
-
-  public dispose(): void {
-    this._tracker.clear();
+    tether.maxLength = Math.max(reel.MIN_LENGTH, Math.min(reel.MAX_LENGTH, L));
+    tether.desiredLength = tether.maxLength;
+    tether.reelVelocity = v;
   }
 }

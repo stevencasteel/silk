@@ -148,3 +148,102 @@ export const ATTACK_DIFFICULTY: Readonly<Record<"STORY" | "NORMAL" | "HARD", Rea
   NORMAL: {},
   HARD: { PERFECT_WINDOW: 0.14, READY_SAFE: 1.0, SPINNERET_RADIUS: 0.9 },
 };
+
+/**
+ * WP1 local tuning: values 01 leaves implicit or that live in other docs'
+ * prose (04 §9.2 gamepad, 03 §5.7 gather, 03 §6.4 sever). Names are unique
+ * across config modules (T5). Owner: WP1.
+ */
+export const ATTACK_INPUT = {
+  /** Portrait thirds (01 §5.1): x / width < 1/3 = left side, > 2/3 = right side. */
+  TOUCH_SIDE_FRACTION: 1 / 3,
+  /** 04 §9.2: radial stick deadzone, hysteresis on the grip threshold. */
+  PAD_DEADZONE: 0.35,
+  PAD_HYSTERESIS: 0.15,
+  /** |stick x| above this grips toward that side; releases below (it − hysteresis). */
+  PAD_STICK_GRIP: 0.5,
+  /** Analogue trigger counts as held above this. */
+  PAD_TRIGGER: 0.5,
+  /** Standard-mapping button indices. */
+  PAD: { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, BACK: 8, START: 9, DUP: 12, DDOWN: 13, DLEFT: 14, DRIGHT: 15 },
+  /** Ticks of (stamp → simTime) history kept by ReleaseClock. */
+  STAMP_HISTORY: 48,
+  /** Button mode: releasing FIRE in DRAW above this charge shows TOO_EARLY. */
+  BUTTON_EARLY_HINT_CHARGE: 0.15,
+} as const;
+
+export const ATTACK_MOTION = {
+  /** 01 §2.1 "GAMEPLAY_TUNING.PLAYER.GRAVITY_AIR". */
+  GRAVITY_AIR: -24,
+  /** FREE steer (u/s²) and per-60 Hz-frame drag (01 §3 FREE row). */
+  STEER: 36,
+  DRAG_PER_FRAME: 0.99,
+  DRAG_FPS_BASIS: 60,
+  TUMBLE_STEER_MULT: 0.5,
+  /** Web-trapped steering floor and per-extra-layer loss (legacy values). */
+  TRAPPED_STEER_BASE: 0.5,
+  TRAPPED_STEER_PER_MASS: 0.1,
+  TRAPPED_STEER_MIN: 0.1,
+  /** Knockback recoil friction and steering share while it runs (legacy values). */
+  RECOIL_FRICTION: 35,
+  RECOIL_STEER_MULT: 0.15,
+  /** Wall bounce when not gripping: keep −20% of the into-wall speed. */
+  WALL_BOUNCE: -0.2,
+  /** MISS flight with no taut catch ends in TUMBLE after this (safety net). */
+  MISS_MAX_TIME: 1.2,
+  /** Grip contact remembered for GRIP_GRACE_AFTER; this is how far off the wall it still counts (u). */
+  GRIP_CONTACT_SLOP: 0.6,
+  /** Leaving a perch: its spikes cannot hurt for this long (legacy FLING.SAFE_LAUNCH_DURATION). */
+  PERCH_SAFE_LAUNCH: 0.4,
+  /** After breaking free of a web: spikes cannot hurt for this long (legacy 0.4 × 3.75). */
+  WEB_ESCAPE_SAFE: 1.5,
+  /** Web struggle: a direction change counts when |input| exceeds this. */
+  STRUGGLE_INPUT: 0.1,
+  /** Web struggle presses needed for one layer before mass is added (legacy default). */
+  STRUGGLE_BASE_REQUIRED: 5,
+  /** Spike-bug head bounce (legacy values). */
+  SPIKE_HEAD_KNOCK_X: 12,
+  SPIKE_HEAD_KNOCK_Y: 15,
+  /** Perch carried this far below the grip band lets go (u). */
+  PERCH_BAND_SLOP: 2.0,
+  /** Camera velocity estimate clamp for camera-relative wall motion (u/s). */
+  CAMERA_VY_MAX: 40,
+  /** Floor landings publish PLAYER_LANDED only below this vy (05 §2.1 "vy < −12"). */
+  LANDING_EVENT_VY: -12,
+  /** 03 §5.7 outcome B: flung straight down. */
+  GATHER_SPUN_FLING: 30,
+  /** Squash/stretch targets (01 §8.4 LOOSE "squash 0.7 → stretch 1.6"). */
+  STRIKE_STRETCH_Y: 1.6,
+  STRIKE_SQUASH_XZ: 0.7,
+} as const;
+
+/** First Thread and just-in-time lessons (01 §11, 04 §7.3–7.4). Owner: WP1. */
+export const ATTACK_TUTORIAL = {
+  /** Step 0 "Reveal" lasts this long before GRAB THE WALL. */
+  REVEAL_TIME: 1.0,
+  /** Coach lifetimes (s, sim) per lesson; First Thread steps are blocking and never time out. */
+  COACH_TIMEOUT: {
+    CLIMB_TIP: 6, RETICLE_TIP: 6, AIM_TIP: 8, HOP_TIP: 6, THREAT_TIP: 4, SHRED_TIP: 5,
+    REEL_TIP: 6, CHAIN_TIP: 6, HEAL_TIP: 6, BRACE_TIP: 6, LUNGE_TIP: 5,
+  } as Readonly<Record<string, number>>,
+  /** CLIMB_TIP / REEL_TIP complete after this much of the verb (s). */
+  VERB_DONE_TIME: 0.4,
+  /** REEL_TIP: FREE for this long after a REBOUND. */
+  REEL_TIP_FREE_TIME: 2.0,
+  /** HOP_TIP: a web lands within this distance of the cocoon (u). */
+  HOP_TIP_NEAR: 8,
+  /** BRACE_TIP shows on this grip number on touch. */
+  BRACE_TIP_GRIP: 3,
+  /** CLIMB_TIP shows on this grip number. */
+  CLIMB_TIP_GRIP: 2,
+  /** AIM_TIP after this many strike hits. */
+  AIM_TIP_HITS: 2,
+  /** Coach queue cap (04 §7.4). */
+  COACH_QUEUE: 2,
+  /** First Thread step 1: after this much idle the GRAB coach repeats once (04 §7.3). */
+  GRIP_IDLE_REPEAT: 8,
+  /** First STRAINED slow-mo ramp out (05 §2.1: 0.40 / 0.6 / 0.3). */
+  ONBOARD_STRAIN_RAMP: 0.3,
+  /** HEAL_TIP: a lantern mite within this many units of the camera centre counts as "in the band". */
+  HEAL_TIP_BAND: 12,
+} as const;

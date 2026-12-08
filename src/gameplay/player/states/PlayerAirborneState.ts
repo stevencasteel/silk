@@ -1,5 +1,5 @@
-import { IPlayerState } from "../IPlayerState";
-import {
+import type { IPlayerState } from "../IPlayerState";
+import type {
   TraversalState,
   KinematicTargetComponent,
   KinematicVelocityComponent,
@@ -8,14 +8,23 @@ import {
   InputIntentComponent,
   ActorCosmeticComponent
 } from "../../../core/ecs/Components";
-import { VISUAL_JUICE_CONFIG } from "../../../core/engine/ArenaConfig";
-import { SystemContext } from "../../../core/engine/SystemContext";
-import { GAMEPLAY_TUNING, CANONICAL_UNITS, ARENA_CONFIG } from "../../../core/engine/ArenaConfig";
+import type { SystemContext } from "../../../core/engine/SystemContext";
+import { GAMEPLAY_TUNING, ARENA_CONFIG } from "../../../core/engine/ArenaConfig";
+import { ATTACK_MOTION } from "../../../core/config/attack";
 import { PlayerStateUtils } from "./PlayerStateUtils";
-import { GameEvent } from "../../../core/events/GameEvents";
+import type { AttackStateSystem } from "../attack/AttackStateSystem";
 
+/**
+ * AIRBORNE ⇔ FREE / REBOUND / TUMBLE / HOP / DROP / FRAY (and TRAPPED in the
+ * air). Gravity −24, steer 36 (TUMBLE 50%, FRAY and HOP none), drag 0.99 per
+ * 60 Hz frame. HOP holds its dash velocity for HOP_TIME. Only FREE may cling:
+ * wall and perch contact grip through the controller's grip window
+ * (01 §5.2), everything else bounces. Owner: WP1.
+ */
 export class PlayerAirborneState implements IPlayerState {
   public readonly type: TraversalState = "AIRBORNE";
+
+  constructor(private readonly controller: AttackStateSystem) {}
 
   public enter(ctx: SystemContext): void {
     void ctx;
@@ -26,111 +35,68 @@ export class PlayerAirborneState implements IPlayerState {
   }
 
   public update(ctx: SystemContext, dt: number): TraversalState | null {
-    const target = ctx.stores.get<KinematicTargetComponent>("target").get(ctx.refs.player);
-    const vel = ctx.stores.get<KinematicVelocityComponent>("velocity").get(ctx.refs.player);
-    const tether = ctx.stores.get<TetherComponent>("tether").get(ctx.refs.player);
-    const input = ctx.stores.get<InputIntentComponent>("input").get(ctx.refs.player);
-    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(ctx.refs.player);
+    const pid = ctx.refs.player;
+    const target = ctx.stores.get<KinematicTargetComponent>("target").get(pid);
+    const vel = ctx.stores.get<KinematicVelocityComponent>("velocity").get(pid);
+    const tether = ctx.stores.get<TetherComponent>("tether").get(pid);
+    const input = ctx.stores.get<InputIntentComponent>("input").get(pid);
+    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(pid);
+    const a = this.controller.attack;
+    if (!target || !vel || !tether || !input || !trav || !a) return null;
 
-    if (!target || !vel || !tether || !input || !trav) return null;
-
-    const tuning = GAMEPLAY_TUNING.PLAYER;
     const isTrapped = !!trav.isWebTrapped;
-    const webMass = trav.webMass || 1;
-    const trappedDamping = isTrapped ? Math.max(0.1, 0.5 - (webMass - 1) * 0.1) : 1.0;
-    const recoilFactor = trav.recoilTimer !== undefined && trav.recoilTimer > 0 ? 0.15 : 1.0;
+    const inRecoil = trav.recoilTimer !== undefined && trav.recoilTimer > 0;
+    const phase = a.phase;
 
-    const cosmeticStore = ctx.stores.get<ActorCosmeticComponent>("cosmetic");
-    const cosmetic = cosmeticStore ? cosmeticStore.get(ctx.refs.player) : undefined;
+    const cosmetic = ctx.stores.get<ActorCosmeticComponent>("cosmetic").get(pid);
     if (cosmetic) {
+      const tuning = GAMEPLAY_TUNING.PLAYER;
       const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y);
-      const stretchFactor = Math.min(
+      const stretch = Math.min(
         tuning.SQUASH_STRETCH.AIRBORNE_STRETCH_MAX,
-        (speed / tuning.SQUASH_STRETCH.AIRBORNE_SPEED_BASIS) *
-          tuning.SQUASH_STRETCH.AIRBORNE_STRETCH_MAX
+        (speed / tuning.SQUASH_STRETCH.AIRBORNE_SPEED_BASIS) * tuning.SQUASH_STRETCH.AIRBORNE_STRETCH_MAX
       );
-      cosmetic.targetScaleY = 1.0 + stretchFactor;
-      cosmetic.targetScaleX = 1.0 - stretchFactor * 0.5;
-      cosmetic.targetScaleZ = 1.0 - stretchFactor * 0.5;
+      cosmetic.targetScaleY = 1.0 + stretch;
+      cosmetic.targetScaleX = 1.0 - stretch * 0.5;
+      cosmetic.targetScaleZ = 1.0 - stretch * 0.5;
       cosmetic.springStiffness = 160;
       cosmetic.springDamping = 8;
-
-      const rotDx = tether.anchorX - target.x;
-      const rotDy = tether.anchorY - target.y;
-      cosmetic.rotationAngle = rotDx !== 0 || rotDy !== 0 ? -Math.atan2(rotDx, rotDy) : 0;
+      const rdx = tether.anchorX - target.x;
+      const rdy = tether.anchorY - target.y;
+      cosmetic.rotationAngle = tether.isAttached && (rdx !== 0 || rdy !== 0) ? -Math.atan2(rdx, rdy) : 0;
       cosmetic.slerpFactor = tuning.SLERP_FACTOR;
-
-      cosmetic.emissiveR = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_DEFAULT.R;
-      cosmetic.emissiveG = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_DEFAULT.G;
-      cosmetic.emissiveB = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_DEFAULT.B;
     }
 
-    vel.y += CANONICAL_UNITS.GRAVITY.PLAYER_KINEMATIC * dt;
-    vel.x += input.x * tuning.SWING_STEER_FORCE * trappedDamping * recoilFactor * dt;
-
-    const damp = Math.pow(tuning.DRAG_DAMPING, dt * CANONICAL_UNITS.TEMPORAL.LEGACY_FPS_BASIS);
-    vel.x *= damp;
-    vel.y *= damp;
+    if (phase !== "HOP") {
+      let steer = phase === "TUMBLE" ? ATTACK_MOTION.TUMBLE_STEER_MULT : phase === "FRAY" ? 0 : 1;
+      if (this.controller.inputLocked()) steer = 0;
+      steer *= PlayerStateUtils.trappedSteer(trav) * (inRecoil ? ATTACK_MOTION.RECOIL_STEER_MULT : 1);
+      vel.y += ATTACK_MOTION.GRAVITY_AIR * dt;
+      vel.x += input.x * ATTACK_MOTION.STEER * steer * dt;
+      const damp = PlayerStateUtils.drag(dt);
+      vel.x *= damp;
+      vel.y *= damp;
+    }
 
     const nextX = target.x + vel.x * dt;
     const nextY = target.y + vel.y * dt;
+    const limit = ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
+    const wallDir: -1 | 0 | 1 = nextX > limit ? 1 : nextX < -limit ? -1 : 0;
 
-    const hitRight = nextX > ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-    const hitLeft = nextX < -ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-    const wallDir = hitRight ? 1 : hitLeft ? -1 : 0;
-
-    const bugStateResult = PlayerStateUtils.handleBugCollisions(
-      ctx,
-      target,
-      vel,
-      trav,
-      input,
-      nextX,
-      nextY,
-      isTrapped,
-      this.type
+    const bugResult = PlayerStateUtils.handleBugCollisions(
+      ctx, this.controller, target, vel, trav, input, nextX, nextY, isTrapped, this.type
     );
-    if (bugStateResult !== null) {
-      return bugStateResult;
-    }
+    if (bugResult !== null) return bugResult;
 
-    const inRecoil = trav.recoilTimer !== undefined && trav.recoilTimer > 0;
-    if (wallDir !== 0 && !inRecoil) {
-      const pressingIn = input.x === wallDir;
-      if (pressingIn || isTrapped) {
-        PlayerStateUtils.applyWallImpactSquash(ctx);
-        trav.state = "WALL_STICKING";
-        trav.wallDir = wallDir;
-        trav.wallNormalX = -wallDir;
-        trav.wallNormalY = 0;
-        trav.stickyEntityId = -1;
-
-        target.x = wallDir * ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-        target.y = nextY;
-        vel.x = 0;
-        vel.y = -9.0;
-
-        ctx.broker.publish(GameEvent.PLAYER_WALL_HIT, {
-          x: target.x,
-          y: target.y,
-          wallNormalX: -wallDir
-        });
-
+    if (wallDir !== 0) {
+      const impact = Math.abs(vel.x);
+      if (!inRecoil && (isTrapped || this.controller.tryGrip(wallDir, impact, false))) {
+        PlayerStateUtils.stickToWall(ctx, trav, target, vel, wallDir, nextY, impact);
         return "WALL_STICKING";
-      } else {
-        target.x = wallDir * ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-        target.y = nextY;
-        if (Math.sign(vel.x) === wallDir) {
-          vel.x *= -0.2;
-        }
-        return null;
       }
-    } else if (wallDir !== 0 && inRecoil) {
-      target.x = wallDir * ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
+      target.x = wallDir * limit;
       target.y = nextY;
-      if (Math.sign(vel.x) === wallDir) {
-        vel.x *= -0.2;
-      }
+      if (Math.sign(vel.x) === wallDir) vel.x *= ATTACK_MOTION.WALL_BOUNCE;
       return null;
     }
 

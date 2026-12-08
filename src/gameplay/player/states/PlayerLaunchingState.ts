@@ -1,21 +1,33 @@
-import { IPlayerState } from "../IPlayerState";
-import {
+import type { IPlayerState } from "../IPlayerState";
+import type {
   TraversalState,
   KinematicTargetComponent,
   KinematicVelocityComponent,
-  TetherComponent,
   TraversalStateComponent,
   InputIntentComponent,
   ActorCosmeticComponent
 } from "../../../core/ecs/Components";
-import { VISUAL_JUICE_CONFIG } from "../../../core/engine/ArenaConfig";
-import { SystemContext } from "../../../core/engine/SystemContext";
-import { GAMEPLAY_TUNING, CANONICAL_UNITS, ARENA_CONFIG } from "../../../core/engine/ArenaConfig";
+import type { SystemContext } from "../../../core/engine/SystemContext";
+import { GAMEPLAY_TUNING, ARENA_CONFIG } from "../../../core/engine/ArenaConfig";
+import { ATTACK_MOTION } from "../../../core/config/attack";
 import { PlayerStateUtils } from "./PlayerStateUtils";
-import { GameEvent } from "../../../core/events/GameEvents";
+import type { AttackStateSystem } from "../attack/AttackStateSystem";
 
+/**
+ * LAUNCHING ⇔ LOOSE / STRIKE / HIT / MISS (01 §2.3).
+ *   LOOSE / STRIKE: a straight, constant-speed flight along the locked
+ *     direction (gravity ×0, steer 0, no homing). AttackResolverSystem sweeps
+ *     the segment each tick.
+ *   HIT: the resolver has placed the cocoon at the contact point and set the
+ *     rebound; nothing moves on the contact tick.
+ *   MISS: FREE gravity and steer until the rope goes taut (whip-catch, in
+ *     PlayerKinematicsSystem). No clinging.
+ * Owner: WP1.
+ */
 export class PlayerLaunchingState implements IPlayerState {
   public readonly type: TraversalState = "LAUNCHING";
+
+  constructor(private readonly controller: AttackStateSystem) {}
 
   public enter(ctx: SystemContext): void {
     void ctx;
@@ -26,120 +38,64 @@ export class PlayerLaunchingState implements IPlayerState {
   }
 
   public update(ctx: SystemContext, dt: number): TraversalState | null {
-    const target = ctx.stores.get<KinematicTargetComponent>("target").get(ctx.refs.player);
-    const vel = ctx.stores.get<KinematicVelocityComponent>("velocity").get(ctx.refs.player);
-    const tether = ctx.stores.get<TetherComponent>("tether").get(ctx.refs.player);
-    const input = ctx.stores.get<InputIntentComponent>("input").get(ctx.refs.player);
-    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(ctx.refs.player);
+    const pid = ctx.refs.player;
+    const target = ctx.stores.get<KinematicTargetComponent>("target").get(pid);
+    const vel = ctx.stores.get<KinematicVelocityComponent>("velocity").get(pid);
+    const input = ctx.stores.get<InputIntentComponent>("input").get(pid);
+    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(pid);
+    const a = this.controller.attack;
+    if (!target || !vel || !input || !trav || !a) return null;
 
-    if (!target || !vel || !tether || !input || !trav) return null;
+    const phase = a.phase;
+    const cosmetic = ctx.stores.get<ActorCosmeticComponent>("cosmetic").get(pid);
+    const limit = ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
 
-    const tuning = GAMEPLAY_TUNING.PLAYER;
-    const isTrapped = !!trav.isWebTrapped;
-    const webMass = trav.webMass || 1;
-    const trappedDamping = isTrapped ? Math.max(0.1, 0.5 - (webMass - 1) * 0.1) : 1.0;
-    const recoilFactor = trav.recoilTimer !== undefined && trav.recoilTimer > 0 ? 0.15 : 1.0;
-
-    const cosmeticStore = ctx.stores.get<ActorCosmeticComponent>("cosmetic");
-    const cosmetic = cosmeticStore ? cosmeticStore.get(ctx.refs.player) : undefined;
-    if (cosmetic) {
-      const stretchFactor = tuning.SQUASH_STRETCH.LAUNCH_POWER_MULT * trav.launchPower;
-      cosmetic.targetScaleX = 1.0 - stretchFactor * 0.5;
-      cosmetic.targetScaleY = 1.0 + stretchFactor;
-      cosmetic.targetScaleZ = 1.0 - stretchFactor * 0.5;
-      cosmetic.springStiffness = 250;
-      cosmetic.springDamping = 9;
-
-      const vx = vel.x;
-      const vy = vel.y;
-      cosmetic.rotationAngle = vx * vx + vy * vy > 1.0 ? -Math.atan2(vx, vy) : 0;
-      cosmetic.slerpFactor = tuning.SLERP_FACTOR;
-
-      cosmetic.emissiveR = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_LAUNCH.R;
-      cosmetic.emissiveG = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_LAUNCH.G;
-      cosmetic.emissiveB = VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_LAUNCH.B;
-    }
-
-    trav.launchTimer -= dt;
-    vel.x += input.x * tuning.LAUNCH_STEER_FORCE * trappedDamping * recoilFactor * dt;
-    vel.y += CANONICAL_UNITS.GRAVITY.PLAYER_KINEMATIC * tuning.LAUNCH_GRAVITY_MULT * dt;
-
-    const damp = Math.pow(tuning.DRAG_DAMPING, dt * CANONICAL_UNITS.TEMPORAL.LEGACY_FPS_BASIS);
-    vel.x *= damp;
-    vel.y *= damp;
-
-    const nextX = target.x + vel.x * dt;
-    const nextY = target.y + vel.y * dt;
-
-    const hitRight = nextX > ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-    const hitLeft = nextX < -ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-    const wallDir = hitRight ? 1 : hitLeft ? -1 : 0;
-
-    const bugStateResult = PlayerStateUtils.handleBugCollisions(
-      ctx,
-      target,
-      vel,
-      trav,
-      input,
-      nextX,
-      nextY,
-      isTrapped,
-      this.type
-    );
-    if (bugStateResult !== null) {
-      return bugStateResult;
-    }
-
-    const inRecoil = trav.recoilTimer !== undefined && trav.recoilTimer > 0;
-    if (wallDir !== 0 && !inRecoil) {
-      const pressingIn = input.x === wallDir;
-      if (pressingIn || isTrapped) {
-        PlayerStateUtils.applyWallImpactSquash(ctx);
-        trav.state = "WALL_STICKING";
-        trav.wallDir = wallDir;
-        trav.wallNormalX = -wallDir;
-        trav.wallNormalY = 0;
-        trav.stickyEntityId = -1;
-
-        target.x = wallDir * ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-        target.y = nextY;
-        vel.x = 0;
-        vel.y = -9.0;
-
-        ctx.broker.publish(GameEvent.PLAYER_WALL_HIT, {
-          x: target.x,
-          y: target.y,
-          wallNormalX: -wallDir
-        });
-
-        return "WALL_STICKING";
-      } else {
-        target.x = wallDir * ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-        target.y = nextY;
-        if (Math.sign(vel.x) === wallDir) {
-          vel.x *= -0.2;
-        }
-        return "AIRBORNE";
+    if (phase === "LOOSE" || phase === "STRIKE") {
+      vel.x = a.dirX * a.speed;
+      vel.y = a.dirY * a.speed;
+      if (cosmetic) {
+        cosmetic.targetScaleY = ATTACK_MOTION.STRIKE_STRETCH_Y;
+        cosmetic.targetScaleX = ATTACK_MOTION.STRIKE_SQUASH_XZ;
+        cosmetic.targetScaleZ = ATTACK_MOTION.STRIKE_SQUASH_XZ;
+        cosmetic.springStiffness = 260;
+        cosmetic.springDamping = 10;
+        cosmetic.rotationAngle = -Math.atan2(vel.x, vel.y);
+        cosmetic.slerpFactor = GAMEPLAY_TUNING.PLAYER.SLERP_FACTOR;
       }
-    } else if (wallDir !== 0 && inRecoil) {
-      target.x = wallDir * ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-      target.y = nextY;
-      if (Math.sign(vel.x) === wallDir) {
-        vel.x *= -0.2;
+      let nextX = target.x + vel.x * dt;
+      if (nextX > limit) nextX = limit;
+      else if (nextX < -limit) nextX = -limit;
+      target.x = nextX;
+      target.y += vel.y * dt;
+      return null;
+    }
+
+    if (phase === "HIT") return null;
+
+    if (phase === "MISS") {
+      vel.y += ATTACK_MOTION.GRAVITY_AIR * dt;
+      vel.x += input.x * ATTACK_MOTION.STEER * dt;
+      const damp = PlayerStateUtils.drag(dt);
+      vel.x *= damp;
+      vel.y *= damp;
+      if (cosmetic) {
+        cosmetic.targetScaleX = 1;
+        cosmetic.targetScaleY = 1;
+        cosmetic.targetScaleZ = 1;
+        cosmetic.rotationAngle = vel.x * vel.x + vel.y * vel.y > 1 ? -Math.atan2(vel.x, vel.y) : 0;
       }
-      return "AIRBORNE";
+      let nextX = target.x + vel.x * dt;
+      if (nextX > limit || nextX < -limit) {
+        const wall = nextX > 0 ? 1 : -1;
+        nextX = wall * limit;
+        if (Math.sign(vel.x) === wall) vel.x *= ATTACK_MOTION.WALL_BOUNCE;
+      }
+      target.x = nextX;
+      target.y += vel.y * dt;
+      return null;
     }
 
-    target.x = nextX;
-    target.y = nextY;
-
-    
-
-    if (trav.launchTimer <= 0) {
-      trav.state = "AIRBORNE";
-      return "AIRBORNE";
-    }
-
-    return null;
+    // Any other phase while LAUNCHING (the controller already moved on): fall back to the air.
+    return "AIRBORNE";
   }
 }

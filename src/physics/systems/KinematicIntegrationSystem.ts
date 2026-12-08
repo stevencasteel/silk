@@ -1,41 +1,33 @@
-import { ISystem } from "../../contracts/ISystem";
+import type { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
-import { SystemContext } from "../../core/engine/SystemContext";
-import {
-  HitStopComponent,
-  TransformComponent,
-  KinematicVelocityComponent
-} from "../../core/ecs/Components";
+import type { SystemContext } from "../../core/engine/SystemContext";
+import type { TransformComponent, KinematicVelocityComponent } from "../../core/ecs/Components";
 
+/**
+ * Integrates velocity for every free body except the player and the Weaver
+ * (their kinematic targets are committed by KinematicCommitSystem). Hit-stop
+ * is global now (01 §7.3): a freeze gives every sim system dt = 0, so the
+ * per-entity HitStopComponent is no longer read here. Owner: WP1.
+ */
 export class KinematicIntegrationSystem implements ISystem {
   readonly phase = SystemPhase.Kinematics;
 
-  constructor(private context: SystemContext) {}
+  constructor(private readonly context: SystemContext) {}
 
   public update(dt: number): void {
     const transforms = this.context.stores.get<TransformComponent>("transform");
     const velocities = this.context.stores.get<KinematicVelocityComponent>("velocity");
-    const hitStops = this.context.stores.get<HitStopComponent>("hitStop");
-
-    transforms.forEach((id, trans) => {
+    const pid = this.context.refs.player;
+    const wid = this.context.refs.weaver;
+    for (const [id, trans] of transforms.entries()) {
       trans.z = 0.0;
       trans.prevZ = 0.0;
-
       const vel = velocities.get(id);
-      if (vel) {
-        vel.z = 0.0;
-      }
-
-      const hs = hitStops.get(id);
-      if (hs && hs.timeRemaining > 0) return;
-      if (id === this.context.refs.player || id === this.context.refs.weaver) {
-        return;
-      }
-
-      if (vel) {
-        trans.x += vel.x * dt;
-        trans.y += vel.y * dt;
-      }
-    });
+      if (!vel) continue;
+      vel.z = 0.0;
+      if (id === pid || id === wid) continue;
+      trans.x += vel.x * dt;
+      trans.y += vel.y * dt;
+    }
   }
 }
