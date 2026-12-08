@@ -42,3 +42,50 @@ export const HEAL_ECONOMY = {
   PINBALL_DAMAGE: 12, MERCY: { HP_AT_OR_BELOW: 2, NO_LANTERN_FOR: 10, MAX_DELAY: 3, CAP_OVERFLOW_AT_1HP: 1 },
   TRANSITION_GIFT: true, STORY_GIFT_HP: 2,
 } as const;
+
+/**
+ * WP3 late config (T5): numbers the director needs that 03 states in prose
+ * (§7.3–§7.8, §8) or that are implementation constants. Owner: WP3.
+ */
+export const PACING_RUNTIME = {
+  /** 03 §7.3: intensity = 100 × ledger / TP_FULL_SCALE, smoothed with this exponential (s). */
+  INTENSITY_SMOOTH: 0.5,
+  /** Telegraph ids WP3 publishes for SPAWN_WARNING start here (WP2's boss ids stay below). */
+  TELEGRAPH_ID_BASE: 1_000_000,
+  /** Threat costs per hazard entity (03 §7.3 table). */
+  COST: { CLIMBER: 2.5, GRUB_SPIKED: 2.0, GRUB_PERCH: 0.5, LANTERN: 0, LANTERN_CAGED: 1.0 },
+  /** A delayed card order may wait this long for the governor before it is dropped (s). */
+  ORDER_MAX_DEFER: 6.0,
+  /** 03 §7.4 TRAP: no boss attack may target the player until escape + this. */
+  TRAP_GRACE: 1.5,
+  /** 03 §7.8 rule 4: no new threat in the first second of hurt i-frames. */
+  HURT_IFRAME_GRACE: 1.0,
+  /** Gate answer while a set piece or the passive window owns the screen (s). */
+  BLOCKED_WAIT: 0.25,
+  /** Pool sizes (preallocated; never grown at runtime). */
+  POOL: { CLIMBERS: 6, GRUBS: 4, LANTERNS: 2, LEDGER: 48, ORDERS: 16, LANE_RESERVATIONS: 8, LOG: 64 },
+  /** Hazard bodies (world units; FaunaVisualFactory builds to these). */
+  CLIMBER: { HEIGHT: 5.5, WIDTH: 1.1, GAIT_HZ_PER_U: 1.6 },
+  GRUB: { HEIGHT: 7.2, WIDTH: 1.15, HEIGHT_JITTER: 0.25 },
+  LANTERN: { RADIUS: 1.6 },
+  /** Spawn edge: entities appear this far outside the visible edge (+ half their body). */
+  SPAWN_EDGE_MARGIN: 0.4,
+  /** Despawn when this far beyond the visible edge. */
+  DESPAWN_EDGE_MARGIN: 3.0,
+  /** Wall bands for climbers (|x| at or beyond this sits in band L / R). */
+  WALL_BAND_X: 13.0,
+  /** 03 §6.2 purge: armed bugs drop off / retract over this (s). */
+  PURGE_EXIT_TIME: 0.4,
+  /** Fall speed of a purged climber dropping into the dark (u/s, screen-relative). */
+  PURGE_DROP_SPEED: 22,
+  /** Grub retract speed upward when purged (u/s). */
+  PURGE_RETRACT_SPEED: 24,
+  /** 02 §7.7 climber disarm presentation (s). */
+  DISARM: { RING_FADE: 0.15, SPIKE_RETRACT: 0.2, ASH_LERP: 0.3, EYE_DIM: 0.3 },
+  /** Strike vs climber contact radius padding (u). */
+  STRIKE_DISARM_PAD: 0.6,
+  /** Mercy / gift lantern lane: nearest free lane to the player's wall. */
+  LANTERN_LANE_MAX_X: 9.5,
+  /** Near-miss bookkeeping ring (projectile ids already counted). */
+  NEAR_MISS_MEMORY: 16,
+} as const;
