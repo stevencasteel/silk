@@ -2,7 +2,6 @@ import { triggerMeshFadeIn } from "../core/utils/EngineUtils";
 import { SystemContext } from "../core/engine/SystemContext";
 import { EntityId } from "../core/ecs/Entity";
 import {
-  HitStopComponent,
   TransformComponent,
   KinematicVelocityComponent,
   KinematicTargetComponent,
@@ -26,10 +25,11 @@ import {
   createTetherExternalReel
 } from "../core/ecs/Components";
 import { ARENA_CONFIG, GAMEPLAY_TUNING, VISUAL_JUICE_CONFIG } from "../core/engine/ArenaConfig";
+import { ATTACK } from "../core/config/attack";
+import { ENCOUNTER_DIFFICULTY } from "../core/config/encounter";
 import { createWeaverVisualMesh } from "../visual/mesh/WeaverVisualFactory";
 import { createPlayerVisualMesh } from "../visual/mesh/PlayerSilkVisualFactory";
 import * as BABYLON from "@babylonjs/core";
-import { GameEvent } from "../core/events/GameEvents";
 
 export class EntityAssembler {
   public static async assembleWeaver(
@@ -82,9 +82,10 @@ export class EntityAssembler {
       shakeRequested: false
     });
 
-    context.stores.get<HealthComponent>("health").add(weaverId, { current: 200, max: 200 });
+    // 03 E1 / TD3: 600 HP on Normal, scaled by the difficulty's boss HP multiplier (03 §11.2).
+    const weaverHp = Math.round(ATTACK.WEAVER_MAX_HP * ENCOUNTER_DIFFICULTY[context.runtime.settings.difficulty].HP);
+    context.stores.get<HealthComponent>("health").add(weaverId, { current: weaverHp, max: weaverHp });
     context.stores.get<TagComponent>("tag").add(weaverId, { type: "weaver" });
-    context.stores.get<HitStopComponent>("hitStop").add(weaverId, { timeRemaining: 0 });
 
     context.stores.get<ActorCosmeticComponent>("cosmetic").add(weaverId, {
       emissiveHue: String.fromCharCode(35) + VISUAL_JUICE_CONFIG.WEAVER_COLORS.SWEEPING,
@@ -101,62 +102,9 @@ export class EntityAssembler {
       gaitTuck: 0.0
     });
 
-    context.stores.get<CollisionResponseComponent>("collisionResponse").add(weaverId, {
-      layer: "WEAVER",
-      onHit: (damage, source, dx, dy, ctx) => {
-        const sysCtx = ctx as SystemContext;
-        const tuning = GAMEPLAY_TUNING.COMBAT;
-        sysCtx.commands.dispatch({
-          type: "DAMAGE_REQUEST",
-          targetId: weaverId,
-          amount: damage,
-          source
-        });
-
-        sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-          amplitude: 1.4,
-          duration: 0.55,
-          dirX: dx,
-          dirY: dy
-        });
-
-        const pId = sysCtx.refs.player;
-        const wId = sysCtx.refs.weaver;
-
-        const transforms = sysCtx.stores.get<TransformComponent>("transform");
-        const targets = sysCtx.stores.get<KinematicTargetComponent>("target");
-        const velocities = sysCtx.stores.get<KinematicVelocityComponent>("velocity");
-
-        const pTrans = transforms.get(pId);
-        const wTrans = transforms.get(wId);
-        const pTarget = targets.get(pId);
-        const pVel = velocities.get(pId);
-
-        if (pTrans && wTrans && pTarget) {
-          const combinedRadius = ARENA_CONFIG.ENTITY.PLAYER_RADIUS + ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-          pTrans.x = wTrans.x - dx * (combinedRadius + 0.05);
-          pTrans.y = wTrans.y - dy * (combinedRadius + 0.05);
-          pTrans.prevX = pTrans.x;
-          pTrans.prevY = pTrans.y;
-          pTarget.x = pTrans.x;
-          pTarget.y = pTrans.y;
-        }
-
-        if (pVel) {
-          const incomingSpeed = Math.sqrt(pVel.x * pVel.x + pVel.y * pVel.y);
-          const bounceSpeed = Math.max(tuning.REBOUND_FORCE, incomingSpeed * 0.45);
-          pVel.x = -dx * bounceSpeed;
-          pVel.y = -dy * bounceSpeed;
-        }
-
-        const trav = sysCtx.stores.get<TraversalStateComponent>("traversal").get(pId);
-        if (trav) {
-          trav.state = "AIRBORNE";
-          trav.launchPower = 0;
-          trav.launchTimer = 0;
-        }
-      }
-    });
+    // Strikes are resolved by AttackResolverSystem (01 §7.1): the Weaver takes
+    // no hitbox hits, so it has no onHit (the old teleport-and-rebound is gone).
+    context.stores.get<CollisionResponseComponent>("collisionResponse").add(weaverId, { layer: "WEAVER" });
 
     context.stores.get<WeaverTraversalComponent>("weaverTraversal").add(weaverId, {
       isGrounded: false,
@@ -174,7 +122,8 @@ export class EntityAssembler {
       ownerId: weaverId,
       isActive: true,
       radius: ARENA_CONFIG.ENTITY.WEAVER_RADIUS,
-      layer: "WEAVER"
+      layer: "WEAVER",
+      source: "PLAYER_STRIKE"
     });
 
     context.stores.get<HitboxComponent>("hitbox").add(weaverId, {
@@ -182,7 +131,8 @@ export class EntityAssembler {
       isActive: false,
       radius: ARENA_CONFIG.ENTITY.WEAVER_RADIUS,
       damage: GAMEPLAY_TUNING.COMBAT.WEAVER_CONTACT_DAMAGE,
-      targetLayer: "PLAYER"
+      targetLayer: "PLAYER",
+      source: "LUNGE"
     });
 
     const existingNode = context.visualQuery.getTransformNode(weaverId);
@@ -282,7 +232,6 @@ export class EntityAssembler {
     });
     context.stores.get<InputIntentComponent>("input").add(playerId, { x: 0, y: 0 });
     context.stores.get<TagComponent>("tag").add(playerId, { type: "player" });
-    context.stores.get<HitStopComponent>("hitStop").add(playerId, { timeRemaining: 0 });
 
     context.stores.get<ActorCosmeticComponent>("cosmetic").add(playerId, {
       emissiveR: VISUAL_JUICE_CONFIG.EMISSIVE.PLAYER_EMISSIVE_DEFAULT.R,
@@ -320,33 +269,22 @@ export class EntityAssembler {
       }
     });
 
+    // Hit by a live Weaver hitbox (legacy lunge): HealthSystem applies i-frames.
     context.stores.get<CollisionResponseComponent>("collisionResponse").add(playerId, {
       layer: "PLAYER",
       onHit: (damage, source, dx, dy, ctx) => {
         const sysCtx = ctx as SystemContext;
-        const iframeStore = sysCtx.stores.get<InvulnerabilityComponent>("iframe");
-        const pIframe = iframeStore.get(playerId);
-        if (pIframe && pIframe.timeRemaining <= 0) {
-          const tuning = GAMEPLAY_TUNING.COMBAT;
-          const kbX = dx * tuning.KNOCKBACK_FORCE_X;
-          const kbY = dy * tuning.KNOCKBACK_FORCE_Y + tuning.KNOCKBACK_BONUS_Y;
-
-          sysCtx.commands.dispatch({
-            type: "DAMAGE_REQUEST",
-            targetId: playerId,
-            amount: damage,
-            source,
-            knockbackX: kbX,
-            knockbackY: kbY
-          });
-
-          sysCtx.broker.publish(GameEvent.CAMERA_SHAKE_TRIGGERED, {
-            amplitude: 0.5,
-            duration: 0.3,
-            dirX: dx,
-            dirY: dy
-          });
-        }
+        const tuning = GAMEPLAY_TUNING.COMBAT;
+        sysCtx.commands.dispatch({
+          type: "DAMAGE_REQUEST",
+          targetId: playerId,
+          amount: damage,
+          source,
+          knockbackX: dx * tuning.KNOCKBACK_FORCE_X,
+          knockbackY: dy * tuning.KNOCKBACK_FORCE_Y + tuning.KNOCKBACK_BONUS_Y,
+          dirX: dx,
+          dirY: dy
+        });
       }
     });
 
@@ -365,15 +303,18 @@ export class EntityAssembler {
       ownerId: playerId,
       isActive: true,
       radius: ARENA_CONFIG.ENTITY.PLAYER_RADIUS,
-      layer: "PLAYER"
+      layer: "PLAYER",
+      source: "HAZARD"
     });
 
+    // Never armed: strikes are swept by AttackResolverSystem, not hitbox overlap (01 §7.1).
     context.stores.get<HitboxComponent>("hitbox").add(playerId, {
       ownerId: playerId,
       isActive: false,
-      radius: ARENA_CONFIG.ENTITY.PLAYER_RADIUS,
-      damage: GAMEPLAY_TUNING.COMBAT.PLAYER_FLING_DAMAGE,
-      targetLayer: "WEAVER"
+      radius: ATTACK.PLAYER_STRIKE_RADIUS,
+      damage: 0,
+      targetLayer: "WEAVER",
+      source: "PLAYER_STRIKE"
     });
 
     const existingNode = context.visualQuery.getTransformNode(playerId);

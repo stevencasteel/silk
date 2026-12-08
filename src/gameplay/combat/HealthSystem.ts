@@ -1,149 +1,95 @@
-import { PLAYER_SPARK_STRATEGY, WEAVER_SPARK_STRATEGY } from "../juice/ParticleStrategies";
-import { ISystem } from "../../contracts/ISystem";
+import type { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
-import { SystemContext } from "../../core/engine/SystemContext";
-import {
-  HealthComponent,
-  InvulnerabilityComponent,
-  TransformComponent,
-  ParticleRequestComponent,
-  ActorCosmeticComponent
-} from "../../core/ecs/Components";
-import { DamageRequestCommand } from "./CombatCommands";
+import type { SystemContext } from "../../core/engine/SystemContext";
+import type { HealthComponent, InvulnerabilityComponent, TransformComponent } from "../../core/ecs/Components";
+import type { DamageRequestCommand } from "./CombatCommands";
 import { GameEvent } from "../../core/events/GameEvents";
-import { GAMEPLAY_TUNING, FLASH_LIMITER } from "../../core/engine/ArenaConfig";
+import { GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
+import { applyPhaseClamp, phaseThresholdsHp } from "../player/attack/AttackTuning";
 
-/** Emissive level of the white hit rim (VisualStateDressingSystem). */
-const HIT_RIM_INTENSITY = 4.0;
-
+/**
+ * The only place HP changes (DAMAGE_REQUEST). Player: i-frames are checked
+ * first; damage they absorb publishes PLAYER_DAMAGED {blocked: true} (05
+ * IFRAME_BLOCK) and changes nothing else; zero-damage hits (gauze webs) keep
+ * their knockback and publish amount 0. Weaver: INVULNERABLE takes nothing,
+ * and the phase clamp (03 E3) makes a phase break unskippable whatever the
+ * source. Feedback (sparks, rims, vignettes) is FeedbackDirector's, driven
+ * by these events (05 §3.4): nothing visual is spawned here. Owner: WP1.
+ */
 export class HealthSystem implements ISystem {
   readonly phase = SystemPhase.Gameplay;
+  private readonly thresholds: number[] = [];
 
-  constructor(private context: SystemContext) {}
+  constructor(private readonly context: SystemContext) {}
 
   public init(): void {
-    this.context.commands.register<DamageRequestCommand>("DAMAGE_REQUEST", (cmd) => {
-      this.handleDamageRequest(cmd);
-    });
+    this.context.commands.register<DamageRequestCommand>("DAMAGE_REQUEST", (cmd) => this.handleDamageRequest(cmd));
   }
 
   private handleDamageRequest(cmd: DamageRequestCommand): void {
-    const healthStore = this.context.stores.get<HealthComponent>("health");
-    const health = healthStore.get(cmd.targetId);
+    const ctx = this.context;
+    const health = ctx.stores.get<HealthComponent>("health").get(cmd.targetId);
     if (!health || health.current <= 0) return;
 
-    const isPlayer = cmd.targetId === this.context.refs.player;
+    const trans = ctx.stores.get<TransformComponent>("transform").get(cmd.targetId);
+    const x = cmd.x ?? trans?.x;
+    const y = cmd.y ?? trans?.y;
 
-    const transforms = this.context.stores.get<TransformComponent>("transform");
-    const targetTrans = transforms.get(cmd.targetId);
-
-    // Spawn purely decoupled visual request in ECS
-    if (targetTrans) {
-      const reqId = this.context.world.create();
-      const requestStore = this.context.stores.get<ParticleRequestComponent>("particleRequest");
-      if (requestStore) {
-        requestStore.add(reqId, {
-          strategy: isPlayer ? PLAYER_SPARK_STRATEGY : WEAVER_SPARK_STRATEGY,
-          x: targetTrans.x,
-          y: targetTrans.y,
-          z: targetTrans.z
-        });
-      }
-    }
-
-    if (isPlayer) {
-      const iframeStore = this.context.stores.get<InvulnerabilityComponent>("iframe");
-      const iframe = iframeStore.get(cmd.targetId);
-      // Bypasses the active iframe block if damage amount is 0 (white shots)
+    if (cmd.targetId === ctx.refs.player) {
+      const iframe = ctx.stores.get<InvulnerabilityComponent>("iframe").get(cmd.targetId);
       if (iframe && iframe.timeRemaining > 0 && cmd.amount > 0) {
+        ctx.broker.publish(GameEvent.PLAYER_DAMAGED, {
+          amount: cmd.amount,
+          source: cmd.source,
+          x,
+          y,
+          dirX: cmd.dirX,
+          dirY: cmd.dirY,
+          blocked: true
+        });
         return;
       }
-
-health.current = Math.max(0, health.current - cmd.amount);
-
-      // Arcade Hit-Flash
-      const cosmetics = this.context.stores.get<ActorCosmeticComponent>("cosmetic");
-      const cosmetic = cosmetics.get(cmd.targetId);
-      if (cosmetic && cmd.amount > 0) this.requestHitRim(cosmetic, isPlayer);
-
-      // Only trigger a new iframe window if actual health damage is taken
-      if (iframe && cmd.amount > 0) {
-        iframe.timeRemaining = GAMEPLAY_TUNING.COMBAT.PLAYER_IFRAME_DURATION;
-      }
-
+      health.current = Math.max(0, health.current - cmd.amount);
+      if (iframe && cmd.amount > 0) iframe.timeRemaining = GAMEPLAY_TUNING.COMBAT.PLAYER_IFRAME_DURATION;
       if (cmd.knockbackX !== undefined && cmd.knockbackY !== undefined) {
-        this.context.commands.dispatch({
-          type: "APPLY_IMPULSE",
-          entityId: cmd.targetId,
-          x: cmd.knockbackX,
-          y: cmd.knockbackY,
-          z: 0
-        });
+        ctx.commands.dispatch({ type: "APPLY_IMPULSE", entityId: cmd.targetId, x: cmd.knockbackX, y: cmd.knockbackY, z: 0 });
       }
-
-      this.publishDamageEvents(
-        GameEvent.PLAYER_DAMAGED,
-        GameEvent.PLAYER_HEALTH_CHANGED,
-        GameEvent.PLAYER_DIED,
-        cmd.amount,
-        cmd.source,
-        health.current,
-        health.max
-      );
-    } else {
-health.current = Math.max(0, health.current - cmd.amount);
-
-      // Arcade Hit-Flash
-      const cosmetics = this.context.stores.get<ActorCosmeticComponent>("cosmetic");
-      const cosmetic = cosmetics.get(cmd.targetId);
-      if (cosmetic && cmd.amount > 0) this.requestHitRim(cosmetic, isPlayer);
-
-      this.publishDamageEvents(
-        GameEvent.WEAVER_DAMAGED,
-        GameEvent.WEAVER_HEALTH_CHANGED,
-        GameEvent.WEAVER_DIED,
-        cmd.amount,
-        cmd.source,
-        health.current,
-        health.max
-      );
+      ctx.broker.publish(GameEvent.PLAYER_DAMAGED, {
+        amount: cmd.amount,
+        source: cmd.source,
+        x,
+        y,
+        dirX: cmd.dirX ?? (cmd.knockbackX !== undefined ? Math.sign(cmd.knockbackX) : undefined),
+        dirY: cmd.dirY,
+        blocked: false
+      });
+      ctx.broker.publish(GameEvent.PLAYER_HEALTH_CHANGED, { hp: health.current, maxHp: health.max });
+      if (health.current <= 0) ctx.broker.publish(GameEvent.PLAYER_DIED, undefined);
+      return;
     }
-  }
 
-  /**
-   * The white hit rim (emissive 4.0) is a RIM flash (TD10): the Weaver covers
-   * well over 5% of the screen, so its rim is counted; refused requests use
-   * the non-flash rim level (FLASH_LIMITER.DOWNGRADE_RIM).
-   */
-  private requestHitRim(cosmetic: ActorCosmeticComponent, isPlayer: boolean): void {
-    const grant = this.context.services.flash.request("RIM", isPlayer ? 0.02 : 0.15, HIT_RIM_INTENSITY);
-    if (grant === "DENIED") return;
-    cosmetic.hitFlashTimer = 0.06;
-    cosmetic.rimFlashIntensity = grant === "DOWNGRADED" ? FLASH_LIMITER.DOWNGRADE_RIM : HIT_RIM_INTENSITY;
-  }
-
-  private publishDamageEvents(
-    damagedEvent: GameEvent,
-    healthChangedEvent: GameEvent,
-    diedEvent: GameEvent,
-    amount: number,
-    source: string,
-    currentHp: number,
-    maxHp: number
-  ): void {
-    this.context.broker.publish(damagedEvent, { amount, source });
-    this.context.broker.publish(healthChangedEvent, { hp: currentHp, maxHp });
-
-    if (currentHp <= 0) {
-      this.context.broker.publish(diedEvent, undefined);
+    if (cmd.targetId === ctx.refs.weaver) {
+      if (ctx.runtime.weaverReadout.vuln === "INVULNERABLE") return;
+      const amount = applyPhaseClamp(health.current, Math.max(0, cmd.amount), phaseThresholdsHp(health.max, this.thresholds));
+      if (amount <= 0) return;
+      health.current = Math.max(0, health.current - amount);
+      ctx.broker.publish(GameEvent.WEAVER_DAMAGED, {
+        amount,
+        source: cmd.source,
+        zone: cmd.zone ?? null,
+        hpFraction: health.max > 0 ? health.current / health.max : 0
+      });
+      ctx.broker.publish(GameEvent.WEAVER_HEALTH_CHANGED, { hp: health.current, maxHp: health.max });
+      if (health.current <= 0) ctx.broker.publish(GameEvent.WEAVER_DIED, undefined);
+      return;
     }
+
+    // Any other entity with health.
+    health.current = Math.max(0, health.current - cmd.amount);
   }
 
   public update(dt: number): void {
-    const iframeStore = this.context.stores.get<InvulnerabilityComponent>("iframe");
-    const iframe = iframeStore.get(this.context.refs.player);
-    if (iframe && iframe.timeRemaining > 0) {
-      iframe.timeRemaining = Math.max(0, iframe.timeRemaining - dt);
-    }
+    const iframe = this.context.stores.get<InvulnerabilityComponent>("iframe").get(this.context.refs.player);
+    if (iframe && iframe.timeRemaining > 0) iframe.timeRemaining = Math.max(0, iframe.timeRemaining - dt);
   }
 }

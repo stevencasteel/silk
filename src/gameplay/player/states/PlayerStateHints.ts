@@ -1,22 +1,19 @@
-import { TraversalState } from "../../../core/ecs/Components";
+import type { TraversalState } from "../../../core/ecs/Components";
+import { palCss } from "../../../core/engine/Palette";
 
+/**
+ * @deprecated INT: remove (07 §5 WP1: deleted; kept only because WP8's
+ * HudSyncSystem still imports it). The old tension-threshold hints are gone:
+ * the cocoon ring, the charge meter and the First Thread coach cards teach
+ * the draw now. Always returns an empty hint.
+ */
 export class PlayerStateHints {
   public static getHintForState(
     state: TraversalState,
     tension: number
   ): { text: string; color: string; opacity: number } {
-    if (state !== "WALL_STICKING") {
-      return { text: "", color: "rgb(161, 161, 170)", opacity: 0 };
-    }
-    if (tension >= 0.95) {
-      return { text: "MAX TENSION — LET GO NOW", color: "rgb(239, 68, 68)", opacity: 1 };
-    }
-    if (tension >= 0.8) {
-      return { text: "RELEASE CLING TO LAUNCH", color: "rgb(245, 158, 11)", opacity: 1 };
-    }
-    if (tension > 0.02) {
-      return { text: "HOLD — CHARGING TETHER", color: "rgb(161, 161, 170)", opacity: 1 };
-    }
-    return { text: "", color: "rgb(161, 161, 170)", opacity: 0 };
+    void state;
+    void tension;
+    return { text: "", color: palCss("PEARL"), opacity: 0 };
   }
 }

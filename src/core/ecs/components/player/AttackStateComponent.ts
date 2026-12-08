@@ -35,6 +35,14 @@ export interface AttackStateComponent {
   prevY: number;
   /** SEVER finisher armed (03 §6.4): the next release severs instead of striking. */
   severMode: boolean;
+  /** STRAINED crack index 0..3 (05 STRAIN_CRACK). */
+  crack: 0 | 1 | 2 | 3;
+  /** Rope rest length frozen at the grip (01 §3 DRAW). */
+  restLength: number;
+  /** True while the rope tows the gripping cocoon along the wall (05 TOW_SCRAPE). */
+  towing: boolean;
+  /** Gripping a perch bug rather than the shaft wall. */
+  onBug: boolean;
 }
 
 export function createAttackState(): AttackStateComponent {
@@ -60,6 +68,10 @@ export function createAttackState(): AttackStateComponent {
     firstStrikeOfRun: true,
     prevX: 0,
     prevY: 0,
-    severMode: false
+    severMode: false,
+    crack: 0,
+    restLength: 0,
+    towing: false,
+    onBug: false
   };
 }

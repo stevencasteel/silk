@@ -1,9 +1,9 @@
-import { getWeaverStingerTip, getDistance2D } from "../../core/utils/EngineUtils";
-import { ISystem } from "../../contracts/ISystem";
+import { getWeaverAbdomenTip, getDistance2D } from "../../core/utils/EngineUtils";
+import type { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
-import { SystemContext } from "../../core/engine/SystemContext";
+import type { SystemContext } from "../../core/engine/SystemContext";
 import { GameEvent } from "../../core/events/GameEvents";
-import {
+import type {
   TetherComponent,
   KinematicTargetComponent,
   TraversalStateComponent,
@@ -12,198 +12,115 @@ import {
   KinematicVelocityComponent,
   InputIntentComponent
 } from "../../core/ecs/Components";
-import { ApplyImpulseCommand } from "../../physics/commands/PhysicsCommands";
-import { IPlayerState } from "./IPlayerState";
+import type { ApplyImpulseCommand } from "../../physics/commands/PhysicsCommands";
+import type { IPlayerState } from "./IPlayerState";
 import { PlayerStateUtils } from "./states/PlayerStateUtils";
-import { GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
+import { ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { ATTACK_MOTION } from "../../core/config/attack";
+import type { AttackStateSystem } from "./attack/AttackStateSystem";
 
+/**
+ * Player movement executor. The attack controller (AttackStateSystem, which
+ * runs just before) owns phases; this system ties the tether to the Weaver's
+ * SPINNERET (the abdomen tip: the thread visibly ties to the thing you aim
+ * at, 01 §6.1), runs the traversal state for the current phase and applies
+ * the rope: pendulum in the air, whip-catch after a MISS. Owner: WP1.
+ */
 export class PlayerKinematicsSystem implements ISystem {
   readonly phase = SystemPhase.Kinematics;
 
   private states = new Map<string, IPlayerState>();
-  private lastTraversalState: string = "";
-  private tensionPayload = { tension: 0.0 };
-  private lengthPayload = { length: 0.0, maxLength: 0.0 };
+  private lastTraversalState = "";
+  private readonly statePayload: { state: string; launchPower?: number; flingStage?: number } = { state: "" };
 
-  constructor(private context: SystemContext) {}
+  constructor(
+    private readonly context: SystemContext,
+    private readonly controller: AttackStateSystem
+  ) {}
 
   public registerState(state: IPlayerState): void {
     this.states.set(state.type, state);
   }
 
   public init(): void {
-    this.context.commands.register("APPLY_IMPULSE", (cmd: unknown) => {
-      const impulseCmd = cmd as ApplyImpulseCommand;
-      if (impulseCmd.entityId === this.context.refs.player) {
-        const vel = this.context.stores
-          .get<KinematicVelocityComponent>("velocity")
-          .get(this.context.refs.player);
-        if (vel) {
-          vel.x += impulseCmd.x;
-          vel.y += impulseCmd.y;
-        }
+    this.context.commands.register<ApplyImpulseCommand>("APPLY_IMPULSE", (cmd) => {
+      if (cmd.entityId !== this.context.refs.player) return;
+      const vel = this.context.stores.get<KinematicVelocityComponent>("velocity").get(this.context.refs.player);
+      if (vel) {
+        vel.x += cmd.x;
+        vel.y += cmd.y;
       }
+    });
+    this.context.broker.subscribe(GameEvent.GAME_RESET, () => {
+      this.lastTraversalState = "";
     });
   }
 
   public update(dt: number): void {
-    const tether = this.context.stores.get<TetherComponent>("tether").get(this.context.refs.player);
-    const target = this.context.stores
-      .get<KinematicTargetComponent>("target")
-      .get(this.context.refs.player);
-    const trav = this.context.stores
-      .get<TraversalStateComponent>("traversal")
-      .get(this.context.refs.player);
-    const wTrans = this.context.stores
-      .get<TransformComponent>("transform")
-      .get(this.context.refs.weaver);
-    const vel = this.context.stores
-      .get<KinematicVelocityComponent>("velocity")
-      .get(this.context.refs.player);
+    const ctx = this.context;
+    const pid = ctx.refs.player;
+    const tether = ctx.stores.get<TetherComponent>("tether").get(pid);
+    const target = ctx.stores.get<KinematicTargetComponent>("target").get(pid);
+    const trav = ctx.stores.get<TraversalStateComponent>("traversal").get(pid);
+    const vel = ctx.stores.get<KinematicVelocityComponent>("velocity").get(pid);
+    const wTrans = ctx.stores.get<TransformComponent>("transform").get(ctx.refs.weaver);
+    if (!tether || !target || !trav || !vel) return;
 
-    if (!tether || !target || !trav || !wTrans || !vel) return;
-
-    const pHealth = this.context.stores
-      .get<HealthComponent>("health")
-      .get(this.context.refs.player);
-    const wHealth = this.context.stores
-      .get<HealthComponent>("health")
-      .get(this.context.refs.weaver);
-
-    if ((pHealth && pHealth.current <= 0) || (wHealth && wHealth.current <= 0)) {
+    const pHealth = ctx.stores.get<HealthComponent>("health").get(pid);
+    if (pHealth && pHealth.current <= 0 && !tether.externalReel.active) {
+      // Dead and nobody is reeling the cocoon: hold still for the death beat.
       vel.x = 0;
       vel.y = 0;
       return;
     }
 
-    const radius = wTrans.scaleX ? wTrans.scaleX * 4.4 : 4.4;
-    const tipWorld = getWeaverStingerTip(
-      wTrans.x,
-      wTrans.y,
-      wTrans.z,
-      wTrans.qx,
-      wTrans.qy,
-      wTrans.qz,
-      wTrans.qw,
-      radius,
-      1.18
-    );
-    tether.anchorX = tipWorld.x;
-    tether.anchorY = tipWorld.y;
-    tether.anchorZ = tipWorld.z;
-
+    if (tether.isAttached && wTrans) {
+      const radius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS * (wTrans.scaleX || 1);
+      const tip = getWeaverAbdomenTip(wTrans.x, wTrans.y, wTrans.z, wTrans.qx, wTrans.qy, wTrans.qz, wTrans.qw, radius);
+      tether.anchorX = tip.x;
+      tether.anchorY = tip.y;
+      tether.anchorZ = tip.z;
+    }
     tether.currentLength = getDistance2D(target.x, target.y, tether.anchorX, tether.anchorY);
 
-    const input = this.context.stores
-      .get<InputIntentComponent>("input")
-      .get(this.context.refs.player);
-    if (input) {
-      PlayerStateUtils.updateWebStruggle(this.context, target, input, trav);
-    }
+    const input = ctx.stores.get<InputIntentComponent>("input").get(pid);
+    if (input) PlayerStateUtils.updateWebStruggle(ctx, target, input, trav);
 
     if (trav.safeLaunchTimer !== undefined && trav.safeLaunchTimer > 0) {
       trav.safeLaunchTimer = Math.max(0, trav.safeLaunchTimer - dt);
     }
-
     if (trav.recoilTimer !== undefined && trav.recoilTimer > 0) {
       trav.recoilTimer = Math.max(0, trav.recoilTimer - dt);
-
-      const knockbackFriction = 35.0;
       const speed = Math.sqrt(vel.x * vel.x + vel.y * vel.y);
       if (speed > 0.01) {
-        const decel = knockbackFriction * dt;
-        const newSpeed = Math.max(0, speed - decel);
-        const scale = newSpeed / speed;
-        vel.x *= scale;
-        vel.y *= scale;
+        const k = Math.max(0, speed - ATTACK_MOTION.RECOIL_FRICTION * dt) / speed;
+        vel.x *= k;
+        vel.y *= k;
       }
     }
 
     const stateObj = this.states.get(trav.state);
     if (stateObj) {
-      const nextState = stateObj.update(this.context, dt);
-      if (nextState) {
-        trav.state = nextState;
-      }
+      const next = stateObj.update(ctx, dt);
+      if (next) trav.state = next;
     }
 
-    if (trav.state === "AIRBORNE" || trav.state === "LAUNCHING") {
+    const a = this.controller.attack;
+    if (trav.state === "AIRBORNE") {
       PlayerStateUtils.enforcePendulumConstraint(target, vel, tether);
-    } else if (trav.state === "WALL_STICKING") {
-      const dx = target.x - tether.anchorX;
-      const maxDy = Math.sqrt(Math.max(0.1, tether.maxLength * tether.maxLength - dx * dx));
-      if (target.y < tether.anchorY - maxDy) {
-        target.y = tether.anchorY - maxDy;
-        if (vel.y < 0) {
-          vel.y = 0;
-        }
-        if (trav.stickyEntityId !== undefined && trav.stickyEntityId !== -1) {
-          const transforms = this.context.stores.get<TransformComponent>("transform");
-          const bugTrans = transforms.get(trav.stickyEntityId);
-          if (bugTrans) {
-            trav.stickyWallYOffset = target.y - bugTrans.y;
-          }
-        }
-      }
+    } else if (trav.state === "LAUNCHING" && a && a.phase === "MISS") {
+      PlayerStateUtils.enforceWhipCatch(target, vel, tether, this.controller);
     }
 
     tether.currentLength = getDistance2D(target.x, target.y, tether.anchorX, tether.anchorY);
 
-    this.updateTensionMeter(dt, tether, trav);
-
-    this.tensionPayload.tension = tether.tension;
-    this.context.broker.publish(GameEvent.TETHER_TENSION_CHANGE, this.tensionPayload);
-
-    this.lengthPayload.length = tether.currentLength;
-    this.lengthPayload.maxLength = tether.maxLength;
-    this.context.broker.publish(GameEvent.TETHER_LENGTH_CHANGE, this.lengthPayload);
-
-    const renderEvt = new CustomEvent("silk-tension-render-tick", {
-      detail: {
-        tension: tether.tension,
-        length: tether.currentLength,
-        maxLength: tether.maxLength
-      }
-    });
-    window.dispatchEvent(renderEvt);
-
     if (trav.state !== this.lastTraversalState) {
       this.lastTraversalState = trav.state;
-      this.context.broker.publish(GameEvent.PLAYER_STATE_CHANGE, {
-        state: trav.state,
-        launchPower: trav.launchPower,
-        flingStage: trav.flingStage
-      });
-    }
-  }
-
-  private updateTensionMeter(
-    dt: number,
-    tether: TetherComponent,
-    trav: TraversalStateComponent
-  ): void {
-    const tensionConfig = GAMEPLAY_TUNING.PLAYER.TENSION;
-    const currentTautness = tether.currentLength / Math.max(1.0, tether.maxLength);
-    const isWallSticking = trav.state === "WALL_STICKING";
-    const isAirborne = trav.state === "AIRBORNE" && tensionConfig.BUILD_IN_AIRBORNE;
-    const isLaunching = trav.state === "LAUNCHING" && tensionConfig.BUILD_IN_LAUNCHING;
-    const shouldBuildTension = isWallSticking || isAirborne || isLaunching;
-
-    if (currentTautness >= tensionConfig.TAUTNESS_THRESHOLD && shouldBuildTension) {
-      const stretchAmount = (currentTautness - tensionConfig.TAUTNESS_THRESHOLD) / (1.0 - tensionConfig.TAUTNESS_THRESHOLD);
-      const absoluteMin = GAMEPLAY_TUNING.REEL.MIN_LENGTH;
-      const absoluteMax = GAMEPLAY_TUNING.REEL.MAX_LENGTH;
-
-      const reelProgress = (tether.maxLength - absoluteMin) / (absoluteMax - absoluteMin);
-      const maxAchievableTension = Math.max(0.15, Math.min(tensionConfig.MAX_ACHIEVABLE_TENSION, reelProgress * tensionConfig.MAX_ACHIEVABLE_TENSION));
-
-      tether.tension = Math.max(
-        0.0,
-        Math.min(maxAchievableTension, stretchAmount * maxAchievableTension)
-      );
-    } else {
-      const decayRate = GAMEPLAY_TUNING.PLAYER.TENSION_DECAY_RATE * tensionConfig.DECAY_MULTIPLIER;
-      tether.tension = Math.max(0.0, tether.tension - decayRate * dt);
+      // launchPower / flingStage: @deprecated mirrors for not-yet-migrated listeners (DEAD KEYS).
+      this.statePayload.state = trav.state;
+      this.statePayload.launchPower = trav.launchPower;
+      this.statePayload.flingStage = trav.state === "LAUNCHING" ? 3 : 0;
+      ctx.broker.publish(GameEvent.PLAYER_STATE_CHANGE, this.statePayload);
     }
   }
 }

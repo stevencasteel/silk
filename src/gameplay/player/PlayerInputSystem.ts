@@ -1,17 +1,34 @@
-import { ISystem } from "../../contracts/ISystem";
+import type { ISystem } from "../../contracts/ISystem";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
-import { SystemContext } from "../../core/engine/SystemContext";
-import { InputIntentComponent } from "../../core/ecs/Components";
+import type { SystemContext } from "../../core/engine/SystemContext";
+import type { InputIntentComponent } from "../../core/ecs/Components";
 import { GameEvent } from "../../core/events/GameEvents";
-import { useOverlayStore } from "../../ui/hud/hudStore";
+import { HoldSet } from "./attack/HoldSet";
+import { isTextEntryTarget, isUiTarget, roleForX } from "./input/PointerRoles";
 
+/**
+ * Keyboard and pointer input (01 §5). Event handlers write timestamped
+ * presses and releases into the shared HoldSet (`event.timeStamp`), with
+ * pointer capture and a role fixed per pointer at pointerdown. Each tick the
+ * system folds the hold set into InputIntentComponent {x, y}: x = steer /
+ * toward-wall intent, y = climb-slide on a wall or reel in the air.
+ *
+ * Blur, tab-hide and pause latch the hold set (HoldSet.blur); focus or
+ * unpause starts the 0.30 s re-hold grace. A blur never fires a strike.
+ * Owner: WP1.
+ */
 export class PlayerInputSystem implements ISystem {
   readonly phase = SystemPhase.Input;
   readonly initPhase = InitPhase.Bootstrap;
-  private keysPressed: Record<string, boolean> = {};
-  private activePointers = new Map<number, { clientX: number; clientY: number }>();
 
-  constructor(private context: SystemContext) {}
+  private paused = false;
+  private readonly unsubscribes: Array<() => void> = [];
+  private readonly keyPayload = { key: "", code: "", pressed: false };
+
+  constructor(
+    private readonly context: SystemContext,
+    private readonly holdSet: HoldSet
+  ) {}
 
   public init(): void {
     window.addEventListener("keydown", this.handleKeyDown);
@@ -20,59 +37,30 @@ export class PlayerInputSystem implements ISystem {
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
     window.addEventListener("pointercancel", this.handlePointerCancel);
-    // Keys held while the window loses focus never get a keyup: clear them,
-    // or the cocoon keeps steering after alt-tab.
     window.addEventListener("blur", this.handleBlur);
+    window.addEventListener("focus", this.handleFocus);
+    document.addEventListener("visibilitychange", this.handleVisibility);
+
+    const broker = this.context.broker;
+    this.unsubscribes.push(
+      broker.subscribe(GameEvent.GAME_PAUSED, ({ isPaused }) => {
+        this.paused = isPaused;
+        const stamp = performance.now();
+        if (isPaused) this.holdSet.blur(stamp);
+        else this.holdSet.resume(stamp);
+      }),
+      broker.subscribe(GameEvent.GAME_RESET, () => {
+        this.holdSet.releaseAll(performance.now());
+        this.holdSet.clearBlur();
+      })
+    );
   }
 
-  private handleBlur = (): void => {
-    this.keysPressed = {};
-    this.activePointers.clear();
-  };
-
   public update(): void {
-    const inputStore = this.context.stores.get<InputIntentComponent>("input");
-    const input = inputStore.get(this.context.refs.player);
+    const input = this.context.stores.get<InputIntentComponent>("input").get(this.context.refs.player);
     if (!input) return;
-
-    let x = 0;
-    if (this.keysPressed["a"] || this.keysPressed["arrowleft"]) x -= 1;
-    if (this.keysPressed["d"] || this.keysPressed["arrowright"]) x += 1;
-
-    let y = 0;
-    if (this.keysPressed["w"] || this.keysPressed["arrowup"]) y += 1;
-    if (this.keysPressed["s"] || this.keysPressed["arrowdown"]) y -= 1;
-
-    let touchLeft = false;
-    let touchRight = false;
-    let touchMiddle = false;
-
-    const overlay = useOverlayStore.getState();
-    const ignoreTouch = overlay.overlayVisible || overlay.awaitingGesture || overlay.isPaused;
-
-    if (ignoreTouch) {
-      if (this.activePointers.size > 0) {
-        this.activePointers.clear();
-      }
-    } else {
-      this.activePointers.forEach((ptr) => {
-        const ratio = ptr.clientX / window.innerWidth;
-        if (ratio < 1 / 3) {
-          touchLeft = true;
-        } else if (ratio > 2 / 3) {
-          touchRight = true;
-        } else {
-          touchMiddle = true;
-        }
-      });
-    }
-
-    if (touchLeft) x -= 1;
-    if (touchRight) x += 1;
-    if (touchMiddle) y += 1;
-
-    input.x = Math.max(-1, Math.min(1, x));
-    input.y = Math.max(-1, Math.min(1, y));
+    input.x = this.holdSet.steerX();
+    input.y = this.holdSet.verticalY();
   }
 
   public dispose(): void {
@@ -83,57 +71,76 @@ export class PlayerInputSystem implements ISystem {
     window.removeEventListener("pointerup", this.handlePointerUp);
     window.removeEventListener("pointercancel", this.handlePointerCancel);
     window.removeEventListener("blur", this.handleBlur);
-    this.keysPressed = {};
-    this.activePointers.clear();
+    window.removeEventListener("focus", this.handleFocus);
+    document.removeEventListener("visibilitychange", this.handleVisibility);
+    for (const u of this.unsubscribes) u();
+    this.unsubscribes.length = 0;
+    this.holdSet.releaseAll(performance.now());
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
+    if (isTextEntryTarget(e.target)) return;
     const key = e.key.toLowerCase();
-    if (["arrowup", "arrowdown", "arrowleft", "arrowright", " ", "spacebar"].includes(key)) {
-      e.preventDefault();
-    }
-    this.keysPressed[key] = true;
-    this.context.broker.publish(GameEvent.PLAYER_INPUT_KEY_STATE_CHANGED, {
-      key,
-      code: e.code.toLowerCase(),
-      pressed: true
-    });
+    const ours = this.holdSet.keyDown(key, e.timeStamp);
+    if (ours || key === "spacebar") e.preventDefault();
+    if (e.repeat) return;
+    this.keyPayload.key = key;
+    this.keyPayload.code = e.code.toLowerCase();
+    this.keyPayload.pressed = true;
+    this.context.broker.publish(GameEvent.PLAYER_INPUT_KEY_STATE_CHANGED, this.keyPayload);
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     const key = e.key.toLowerCase();
-    this.keysPressed[key] = false;
-    this.context.broker.publish(GameEvent.PLAYER_INPUT_KEY_STATE_CHANGED, {
-      key,
-      code: e.code.toLowerCase(),
-      pressed: false
-    });
+    this.holdSet.keyUp(key, e.timeStamp);
+    this.keyPayload.key = key;
+    this.keyPayload.code = e.code.toLowerCase();
+    this.keyPayload.pressed = false;
+    this.context.broker.publish(GameEvent.PLAYER_INPUT_KEY_STATE_CHANGED, this.keyPayload);
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    const overlay = useOverlayStore.getState();
-    const ignoreTouch = overlay.overlayVisible || overlay.awaitingGesture || overlay.isPaused;
-    if (ignoreTouch) return;
-
-    const target = e.target as HTMLElement | null;
-    if (target && target.closest(".hud-root, .overlay-root, #debug-telemetry-root")) {
-      return;
+    if (this.paused || !this.context.runtime.gameStarted) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (isUiTarget(e.target)) return;
+    const width = window.innerWidth || 1;
+    this.holdSet.pointerDown(e.pointerId, roleForX(e.clientX, width), e.clientY, e.timeStamp, e.pointerType === "touch");
+    // Capture so the owning pointer keeps its role wherever it drags (01 §5.2).
+    const target = e.target as Element | null;
+    if (target && typeof target.setPointerCapture === "function") {
+      try {
+        target.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic or already-released pointers cannot be captured; the window listeners still see them.
+      }
     }
-
-    this.activePointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (this.activePointers.has(e.pointerId)) {
-      this.activePointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
-    }
+    this.holdSet.pointerMove(e.pointerId, e.clientY);
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
-    this.activePointers.delete(e.pointerId);
+    this.holdSet.pointerUp(e.pointerId, e.timeStamp);
   };
 
+  /** Inside a grip a cancel is a BLUR (grace to re-plant), never a release. */
   private handlePointerCancel = (e: PointerEvent): void => {
-    this.activePointers.delete(e.pointerId);
+    if (!this.holdSet.hasPointer(e.pointerId)) return;
+    this.holdSet.cancelPointer(e.pointerId, e.timeStamp);
+  };
+
+  private handleBlur = (): void => {
+    this.holdSet.blur(performance.now());
+  };
+
+  private handleFocus = (): void => {
+    if (!this.paused) this.holdSet.resume(performance.now());
+  };
+
+  private handleVisibility = (): void => {
+    const stamp = performance.now();
+    if (document.hidden) this.holdSet.blur(stamp);
+    else if (!this.paused) this.holdSet.resume(stamp);
   };
 }

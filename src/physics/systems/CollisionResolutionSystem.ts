@@ -13,6 +13,9 @@ import {
 } from "../../core/ecs/Components";
 import { GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
 import { rng } from "../../core/utils/SeededRng";
+import type { AttackStateComponent } from "../../core/ecs/Components";
+import { isStrikeActive } from "../../gameplay/player/attack/AttackTuning";
+import { wasRecentlyShredded } from "../../gameplay/player/attack/AttackResolverSystem";
 
 /** Seeded stream (T9): no Math.random in gameplay, AI or audio timing. */
 const RNG = rng("physics.separation");
@@ -66,16 +69,23 @@ export class CollisionResolutionSystem implements ISystem {
 
           const response = responses.get(hubId);
           if (response && response.onHit) {
-            response.onHit(hb.damage, "PLAYER_FLING", dx / len, dy / len, this.context);
+            response.onHit(hb.damage, hb.source ?? "HAZARD", dx / len, dy / len, this.context);
             hb.lastHitTime = this.currentTime;
           }
         }
       }
     }
 
+    // Strikes own projectile contact: AttackResolverSystem shreds webs in the
+    // strike's path (01 §7.1), so no web can trap a LOOSE/STRIKE cocoon, and a
+    // shredded web never traps afterwards even before its owner pools it.
+    const attack = this.context.stores.get<AttackStateComponent>("attackState").get(this.context.refs.player);
+    const striking = !!attack && isStrikeActive(attack);
+    const simNow = this.context.runtime.clock.simTime;
     const projectiles = this.context.stores.get<ProjectileComponent>("projectile");
     for (const [projId, pComp] of projectiles.entries()) {
       if (!pComp.isActive || pComp.isStuckOnWall) continue;
+      if (striking || wasRecentlyShredded(projId, simNow)) continue;
 
       const response = responses.get(projId);
       if (response && response.layer === "PROJECTILE" && response.onOverlap) {
