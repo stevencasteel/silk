@@ -1,215 +1,102 @@
-import * as BABYLON from "@babylonjs/core";
-import { VISUAL_JUICE_CONFIG } from "../../core/engine/ArenaConfig";
+/**
+ * @deprecated INT: remove (with the legacy particle-request path).
+ *
+ * Legacy particle strategies, kept so un-migrated owners (HealthSystem,
+ * ProjectileSystem, the bug systems, PlayerStateUtils, …) still compile and
+ * still look right during the merge window (07 T3). Every strategy now maps
+ * to a palette-correct WP4 recipe through the LegacyFeedbackAdapter; none
+ * carries a colour literal or draws randomness.
+ *
+ * Strategies whose beat the FeedbackDirector already covers from an event
+ * (damage sparks, landing dust, wall grip) are deliberately silent here, so
+ * nothing doubles and zero-damage hits never spray DANGER (05 §3.4).
+ */
+import type * as BABYLON from "@babylonjs/core";
+import type { ParticleRecipeId, RingRecipeId, StrandRecipeId } from "../../core/config/feedback";
 
 export interface IParticleEmitContext {
-  emitRawParticle(
-    position: BABYLON.Vector3,
-    velocity: BABYLON.Vector3,
-    life: number,
-    color: BABYLON.Color3
-  ): void;
+  emitRecipe(recipe: ParticleRecipeId, x: number, y: number, z: number, dirX: number, dirY: number, count: number): void;
+  emitStrands(recipe: StrandRecipeId, x: number, y: number, z: number, dirX: number, dirY: number, count: number): void;
+  spawnRing(recipe: RingRecipeId, x: number, y: number): void;
 }
 
 export interface IParticleEmitterStrategy {
   emit(context: IParticleEmitContext, position: BABYLON.Vector3): void;
 }
 
+/** Player damage sparks: covered by the gated HURT_* presets (PLAYER_DAMAGED). */
 export class PlayerSparkStrategy implements IParticleEmitterStrategy {
   constructor(private count?: number) {}
-
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.BURST.PLAYER;
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const color = new BABYLON.Color3(
-      colors.PLAYER_SPARK.r,
-      colors.PLAYER_SPARK.g,
-      colors.PLAYER_SPARK.b
-    );
-    const count = this.count ?? config.COUNT;
-
-    const tempVel = new BABYLON.Vector3();
-    for (let i = 0; i < count; i++) {
-      const theta = Math.random() * 2.0 * Math.PI;
-      const speedSpan = config.VELOCITY_SPEED_MAX - config.VELOCITY_SPEED_MIN;
-      const r = config.VELOCITY_SPEED_MIN + Math.random() * speedSpan;
-      const ySpan = config.VELOCITY_Y_MAX - config.VELOCITY_Y_MIN;
-      const vy = config.VELOCITY_Y_MIN + Math.random() * ySpan;
-      const vz = (Math.random() - 0.5) * config.VELOCITY_Z_MAX;
-
-      tempVel.set(Math.cos(theta) * r, vy, vz);
-      const life = config.LIFE_MIN + Math.random() * (config.LIFE_MAX - config.LIFE_MIN);
-
-      context.emitRawParticle(position, tempVel, life, color);
-    }
+  public emit(): void {
+    void this.count;
   }
 }
 
+/** Boss damage sparks: covered by the HIT_* presets. */
 export class WeaverSparkStrategy implements IParticleEmitterStrategy {
   constructor(private count?: number) {}
-
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.BURST.WEAVER;
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const color = new BABYLON.Color3(
-      colors.WEAVER_SPARK.r,
-      colors.WEAVER_SPARK.g,
-      colors.WEAVER_SPARK.b
-    );
-    const count = this.count ?? config.COUNT;
-
-    const tempVel = new BABYLON.Vector3();
-    for (let i = 0; i < count; i++) {
-      const theta = Math.random() * 2.0 * Math.PI;
-      const speedSpan = config.VELOCITY_SPEED_MAX - config.VELOCITY_SPEED_MIN;
-      const r = config.VELOCITY_SPEED_MIN + Math.random() * speedSpan;
-      const ySpan = config.VELOCITY_Y_MAX - config.VELOCITY_Y_MIN;
-      const vy = config.VELOCITY_Y_MIN + Math.random() * ySpan;
-      const vz = (Math.random() - 0.5) * config.VELOCITY_Z_MAX;
-
-      tempVel.set(Math.cos(theta) * r, vy, vz);
-      const life = config.LIFE_MIN + Math.random() * (config.LIFE_MAX - config.LIFE_MIN);
-
-      context.emitRawParticle(position, tempVel, life, color);
-    }
+  public emit(): void {
+    void this.count;
   }
 }
 
+/** Landing dust: covered by the LANDING preset (PLAYER_LANDED). */
 export class LandingDustStrategy implements IParticleEmitterStrategy {
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.BURST.LANDING;
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const color = new BABYLON.Color3(
-      colors.LANDING_DUST.r,
-      colors.LANDING_DUST.g,
-      colors.LANDING_DUST.b
-    );
-    const count = config.COUNT;
-
-    const tempVel = new BABYLON.Vector3();
-    for (let i = 0; i < count; i++) {
-      const vx = (Math.random() - 0.5) * config.VELOCITY_X_MAX;
-      const vy = Math.random() * config.VELOCITY_Y_MAX;
-      const vz = (Math.random() - 0.5) * config.VELOCITY_Z_MAX;
-
-      tempVel.set(vx, vy, vz);
-      const life = config.LIFE_MIN + Math.random() * (config.LIFE_MAX - config.LIFE_MIN);
-
-      context.emitRawParticle(position, tempVel, life, color);
-    }
-  }
+  public emit(): void {}
 }
 
+/** Grip / bug-grab puff (the wall grip itself is the GRIP preset). */
 export class WallSparksStrategy implements IParticleEmitterStrategy {
   constructor(private wallNormalX: number) {}
-
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.BURST.WALL;
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const color = new BABYLON.Color3(colors.WALL_SPARK.r, colors.WALL_SPARK.g, colors.WALL_SPARK.b);
-    const count = config.COUNT;
-
-    const tempVel = new BABYLON.Vector3();
-    for (let i = 0; i < count; i++) {
-      const xSpan = config.VELOCITY_X_MAX - config.VELOCITY_X_MIN;
-      const vx = this.wallNormalX * (config.VELOCITY_X_MIN + Math.random() * xSpan);
-      const vy = (Math.random() - 0.3) * config.VELOCITY_Y_MAX;
-      const vz = (Math.random() - 0.5) * config.VELOCITY_Z_MAX;
-
-      tempVel.set(vx, vy, vz);
-      const life = config.LIFE_MIN + Math.random() * (config.LIFE_MAX - config.LIFE_MIN);
-
-      context.emitRawParticle(position, tempVel, life, color);
-    }
+  public emit(ctx: IParticleEmitContext, p: BABYLON.Vector3): void {
+    ctx.emitRecipe("GRIP_PUFF", p.x, p.y, p.z, this.wallNormalX, 0, 3);
   }
 }
 
+/** Web splat: gauze fibres (SPOILED_FRESH strands, 02 §11.1). */
 export class WebSplatStrategy implements IParticleEmitterStrategy {
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.BURST.PROJECTILE;
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const color = new BABYLON.Color3(
-      colors.PROJECTILE_SPLAT.r,
-      colors.PROJECTILE_SPLAT.g,
-      colors.PROJECTILE_SPLAT.b
-    );
-    const count = config.COUNT;
-
-    const tempVel = new BABYLON.Vector3();
-    for (let i = 0; i < count; i++) {
-      const angle = Math.random() * Math.PI * 2.0;
-      const speed = config.SPEED_MIN + Math.random() * (config.SPEED_MAX - config.SPEED_MIN);
-      const vx = Math.cos(angle) * speed;
-      const vy = Math.sin(angle) * speed;
-      const vz = (Math.random() - 0.5) * config.VELOCITY_Z_MAX;
-
-      tempVel.set(vx, vy, vz);
-      const life = config.LIFE_MIN + Math.random() * (config.LIFE_MAX - config.LIFE_MIN);
-
-      context.emitRawParticle(position, tempVel, life, color);
-    }
+  public emit(ctx: IParticleEmitContext, p: BABYLON.Vector3): void {
+    ctx.emitStrands("WEB_SPLAT_FIBRE", p.x, p.y, p.z, 0, 0, 4);
   }
 }
 
+/** One pearl spark per call along the old fling trail. */
 export class LaunchTrailStrategy implements IParticleEmitterStrategy {
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const trail = VISUAL_JUICE_CONFIG.PARTICLES.BURST.TRAIL;
-
-    const tempPos = position.clone();
-    tempPos.x += (Math.random() - 0.5) * trail.OFFSET_X;
-    tempPos.y += (Math.random() - 0.5) * trail.OFFSET_Y;
-
-    const vx = (Math.random() - 0.5) * trail.VELOCITY_X_MAX;
-    const vy = (Math.random() - 0.5) * trail.VELOCITY_Y_MAX;
-    const vz = (Math.random() - 0.5) * trail.VELOCITY_Z_MAX;
-
-    const tempVel = new BABYLON.Vector3(vx, vy, vz);
-    const life = trail.LIFE_MIN + Math.random() * (trail.LIFE_MAX - trail.LIFE_MIN);
-
-    const color = new BABYLON.Color3(
-      colors.PLAYER_SPARK.r,
-      colors.PLAYER_SPARK.g,
-      colors.PLAYER_SPARK.b
-    );
-    context.emitRawParticle(tempPos, tempVel, life, color);
+  public emit(ctx: IParticleEmitContext, p: BABYLON.Vector3): void {
+    ctx.emitRecipe("PEARL_SPARK", p.x, p.y, p.z, 0, 0, 1);
   }
 }
 
+/**
+ * Wall-stick fibres while clinging under tension (05 WALL_FIBRE, continuous
+ * pool). Rate 12/s × tension; above 0.85 tension the band frays (DANGER
+ * flecks), matching the STRAINED grammar. Deterministic accumulator.
+ */
 export class WallStickSparksStrategy implements IParticleEmitterStrategy {
+  private acc = 0;
+  private flecks = 0;
+
   constructor(
     public wallNormalX: number,
     public tension: number,
     public dt: number
   ) {}
 
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const colors = VISUAL_JUICE_CONFIG.PARTICLES.COLORS;
-    const baseChance = 0.15;
-    const tensionBonus = this.tension * 0.85;
-    const totalChance = Math.min(1.0, baseChance + tensionBonus);
-
-    const ticks = Math.max(1, Math.round(this.dt * 60.0));
-    for (let t = 0; t < ticks; t++) {
-      if (Math.random() < totalChance) {
-        const speedMult = 1.0 + this.tension * 1.5;
-        const vx = this.wallNormalX * (3.0 + Math.random() * 5.0) * speedMult;
-        const vy = (Math.random() - 0.2) * 4.0 * speedMult;
-        const vz = (Math.random() - 0.5) * 1.5;
-
-        const tempVel = new BABYLON.Vector3(vx, vy, vz);
-        const life = 0.15 + Math.random() * 0.25;
-
-        let color: BABYLON.Color3;
-        if (this.tension > 0.8) {
-          color = new BABYLON.Color3(1.0, 0.95, 0.8);
-        } else if (this.tension > 0.4) {
-          color = new BABYLON.Color3(1.0, 0.65, 0.15);
-        } else {
-          color = new BABYLON.Color3(colors.WALL_SPARK.r, colors.WALL_SPARK.g, colors.WALL_SPARK.b);
-        }
-
-        context.emitRawParticle(position, tempVel, life, color);
+  public emit(ctx: IParticleEmitContext, p: BABYLON.Vector3): void {
+    const t = Math.max(0, Math.min(1, this.tension));
+    this.acc += 12 * t * this.dt;
+    while (this.acc >= 1) {
+      this.acc -= 1;
+      ctx.emitRecipe("WALL_FIBRE", p.x - this.wallNormalX * 0.35, p.y, p.z, this.wallNormalX, 1, 1);
+    }
+    if (t > 0.85) {
+      this.flecks += 10 * ((t - 0.85) / 0.15) * this.dt;
+      while (this.flecks >= 1) {
+        this.flecks -= 1;
+        ctx.emitRecipe("FRAY_FLECKS", p.x, p.y, p.z, 0, 0, 1);
       }
+    } else {
+      this.flecks = 0;
     }
   }
 }
@@ -220,58 +107,34 @@ export const LANDING_DUST_STRATEGY = new LandingDustStrategy();
 export const WEB_SPLAT_STRATEGY = new WebSplatStrategy();
 export const LAUNCH_TRAIL_STRATEGY = new LaunchTrailStrategy();
 
+/** Shot release (02 §11.1 MUZZLE): CAUTION streaks along the shot plus a muzzle ring. */
 export class MuzzleFlashStrategy implements IParticleEmitterStrategy {
   constructor(private dirX: number, private dirY: number) {}
-
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const color = new BABYLON.Color3(0.9, 0.95, 1.0);
-    const tempVel = new BABYLON.Vector3();
-    const count = 15;
-
-    for (let i = 0; i < count; i++) {
-      const angleOffset = (Math.random() - 0.5) * 0.6;
-      const speed = 14.0 + Math.random() * 12.0;
-      
-      const cos = Math.cos(angleOffset);
-      const sin = Math.sin(angleOffset);
-      const vx = (this.dirX * cos - this.dirY * sin) * speed;
-      const vy = (this.dirX * sin + this.dirY * cos) * speed;
-      const vz = (Math.random() - 0.5) * 4.0;
-
-      tempVel.set(vx, vy, vz);
-      const life = 0.15 + Math.random() * 0.2;
-
-      context.emitRawParticle(position, tempVel, life, color);
-    }
+  public emit(ctx: IParticleEmitContext, p: BABYLON.Vector3): void {
+    ctx.emitRecipe("MUZZLE", p.x, p.y, p.z, this.dirX, this.dirY, 10);
+    ctx.spawnRing("MUZZLE_RING", p.x, p.y);
   }
 }
 
+/**
+ * Spawn materialize (02 §11.1): BROOD for Weaver-spawned hazards, HEAL for
+ * lantern mites. The legacy callers pass a colour; only its dominant channel
+ * is read to pick the token (no colour is rendered from it).
+ */
 export class MaterializeImplosionStrategy implements IParticleEmitterStrategy {
-  constructor(private color: BABYLON.Color3 = new BABYLON.Color3(1, 1, 1)) {}
+  private readonly heal: boolean;
 
-  public emit(context: IParticleEmitContext, position: BABYLON.Vector3): void {
-    const tempVel = new BABYLON.Vector3();
-    const count = 24;
-    const duration = 0.45;
+  constructor(color?: { r: number; g: number; b: number }) {
+    this.heal = !!color && color.g > color.r && color.g > color.b * 0.9 && color.g > 0.5;
+  }
 
-    for (let i = 0; i < count; i++) {
-      const theta = Math.random() * 2.0 * Math.PI;
-      const phi = Math.acos(2.0 * Math.random() - 1.0);
-      const radius = 3.0 + Math.random() * 1.5;
-
-      const sx = Math.sin(phi) * Math.cos(theta) * radius;
-      const sy = Math.sin(phi) * Math.sin(theta) * radius;
-      const sz = Math.cos(phi) * radius;
-
-      const startPos = new BABYLON.Vector3(position.x + sx, position.y + sy, position.z + sz);
-
-      const vx = -sx / duration;
-      const vy = -sy / duration;
-      const vz = -sz / duration;
-
-      tempVel.set(vx, vy, vz);
-
-      context.emitRawParticle(startPos, tempVel, duration, this.color);
+  public emit(ctx: IParticleEmitContext, p: BABYLON.Vector3): void {
+    if (this.heal) {
+      ctx.emitRecipe("MATERIALIZE_HEAL", p.x, p.y, p.z, 0, 0, 12);
+      ctx.spawnRing("MATERIALIZE_RING_HEAL", p.x, p.y);
+    } else {
+      ctx.emitRecipe("MATERIALIZE_BROOD", p.x, p.y, p.z, 0, 0, 16);
+      ctx.spawnRing("MATERIALIZE_RING_BROOD", p.x, p.y);
     }
   }
 }

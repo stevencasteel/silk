@@ -1,25 +1,73 @@
 /**
- * Feel and VFX (owner: WP4). Replace the `shake` service stub here with
- * `context.services.provide`. FreezeStubSystem and CameraReadoutShim are WP0
- * stand-ins WP4 deletes once FeedbackDirector / CameraSystem take over.
+ * Feel and VFX (owner: WP4; 07 §5 WP4, 05 §1–7, §10, §13).
+ *
+ * Provides the `shake` service (ShakeChannel). FeedbackDirector presets are
+ * the only event-driven freezes (TD7), so WP0's FreezeStubSystem is gone;
+ * CameraSystem writes `runtime.cameraReadout` itself, so the readout shim is
+ * gone too. The legacy particle-request path survives only as a shim routed
+ * through the LegacyFeedbackAdapter (INT deletes it). Web break strands are
+ * the WEB_BREAK preset (PLAYER_WEB_BROKEN); the old WebShatterSystem is gone.
  */
 import type { InstallContext, SystemEntry } from "./SystemSlots";
+import type { HitStopDirector } from "../../core/engine/HitStopDirector";
 import { CameraSystem } from "../../visual/cameras/CameraSystem";
-import { CameraReadoutShim } from "../../visual/cameras/CameraReadoutShim";
 import { JuiceSystem } from "../../gameplay/juice/JuiceSystem";
 import { WeaverShatterSystem } from "../../gameplay/juice/WeaverShatterSystem";
-import { WebShatterSystem } from "../../gameplay/juice/WebShatterSystem";
-import { HapticFeedbackSystem } from "../../gameplay/juice/HapticFeedbackSystem";
-import { FreezeStubSystem } from "../../gameplay/juice/feedback/FreezeStubSystem";
+import { ShakeChannel } from "../../gameplay/juice/feedback/ShakeChannel";
+import { Haptics } from "../../gameplay/juice/feedback/Haptics";
+import { FeedbackDirector } from "../../gameplay/juice/feedback/FeedbackDirector";
+import { LegacyFeedbackAdapter } from "../../gameplay/juice/feedback/LegacyFeedbackAdapter";
+import { CinematicDirector } from "../../gameplay/combat/CinematicDirector";
+import { SoftParticleSystem } from "../../visual/vfx/SoftParticleSystem";
+import { RingFxSystem } from "../../visual/vfx/RingFxSystem";
+import { StrandDebrisSystem } from "../../visual/vfx/StrandDebrisSystem";
+import { DecalSystem } from "../../visual/vfx/DecalSystem";
+import { DebugOverlayRegistry } from "../../debug/DebugOverlayRegistry";
+import { FeelDebugOverlay } from "../../debug/feel/FeelDebugOverlay";
+import { setFeelHandles } from "../../debug/feel/feelHandles";
 
 export function install({ context }: InstallContext): SystemEntry[] {
+  const shake = new ShakeChannel(context.runtime);
+  context.services.provide("shake", shake);
+
+  const particles = new SoftParticleSystem(context);
+  const rings = new RingFxSystem(context);
+  const strands = new StrandDebrisSystem(context);
+  const decals = new DecalSystem(context);
+  const haptics = new Haptics(context);
+  const director = new FeedbackDirector(context, shake, particles, rings, strands, decals, haptics);
+  const camera = new CameraSystem(context, shake);
+  const shatter = new WeaverShatterSystem(context);
+  const cinematic = new CinematicDirector(context, director, shake, camera, shatter, particles, rings, strands, decals, haptics);
+  const adapter = new LegacyFeedbackAdapter(particles, rings, strands);
+
+  if (import.meta.env.DEV) {
+    setFeelHandles({
+      runtime: context.runtime,
+      hitStop: context.services.hitStop as HitStopDirector,
+      director,
+      shake,
+      haptics,
+      cinematic,
+      particles,
+      rings,
+      strands,
+      decals,
+      shatter
+    });
+    DebugOverlayRegistry.register("feeldebug", FeelDebugOverlay);
+  }
+
   return [
-    { name: "CameraSystem", slot: "CAMERA", system: new CameraSystem(context) },
-    { name: "CameraReadoutShim", slot: "CAMERA_READOUT_SHIM", system: new CameraReadoutShim(context) },
-    { name: "FreezeStubSystem", slot: "FREEZE_STUB", system: new FreezeStubSystem(context) },
-    { name: "JuiceSystem", slot: "JUICE", system: new JuiceSystem(context) },
-    { name: "WeaverShatterSystem", slot: "WEAVER_SHATTER", system: new WeaverShatterSystem(context) },
-    { name: "WebShatterSystem", slot: "WEB_SHATTER", system: new WebShatterSystem(context) },
-    { name: "HapticFeedbackSystem", slot: "HAPTICS", system: new HapticFeedbackSystem(context) },
+    { name: "FeedbackDirector", slot: "FEEDBACK_DIRECTOR", system: director },
+    { name: "CinematicDirector", slot: "CINEMATIC_DIRECTOR", system: cinematic },
+    { name: "CameraSystem", slot: "CAMERA", system: camera },
+    { name: "JuiceSystem", slot: "JUICE", system: new JuiceSystem(context, adapter) },
+    { name: "SoftParticleSystem", slot: "SOFT_PARTICLES", system: particles },
+    { name: "RingFxSystem", slot: "RING_FX", system: rings },
+    { name: "StrandDebrisSystem", slot: "STRAND_DEBRIS", system: strands },
+    { name: "DecalSystem", slot: "DECALS", system: decals },
+    { name: "WeaverShatterSystem", slot: "WEAVER_SHATTER", system: shatter },
+    { name: "Haptics", slot: "HAPTICS", system: haptics }
   ];
 }
