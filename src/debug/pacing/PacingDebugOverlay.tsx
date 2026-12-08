@@ -75,7 +75,7 @@ function read(): View | null {
       `timeline ${f.timelineId ?? "–"} ${f.timelineT.toFixed(2)}s · passive ${r.bossPassive} · spawns ${r.spawnsAllowed}\n` +
       `BEAT ${r.beat} ${d.beatTime.toFixed(1)}/${Number.isFinite(d.beatDuration) ? d.beatDuration.toFixed(1) : "∞"} ×${d.beatMult} ramp ${d.buildRamp.toFixed(2)}\n` +
       `budget ${r.budget.toFixed(1)} · ledger ${r.ledger.toFixed(1)} · I ${r.intensity.toFixed(0)} · stress ${r.stress.toFixed(0)} · armed ${d.armedAlive()} · band ${d.damagingInBand()}\n` +
-      `gate ${g.lastVerdict} ${g.lastKind ?? ""} (${g.lastReason}) · ${d.heal.describe(r.difficulty)}`,
+      `gate ${g.lastVerdict} ${g.lastKind ?? ""} (${g.lastReason}) · ${d.heal.describe(r.difficulty)} · spawn ${d.spawnBlock || "ok"}`,
     ledger: d.describeLedger(scratch).join(" · ") || "empty",
     lanes: laneScratch.map((v, i) => (i === 9 ? "|L" : i === 10 ? "R" : "") + (v ? "█" : "·")).join(""),
     means: `means P1 ${m(1)} · P2 ${m(2)} · P3 ${m(3)} · P3b ${m(4)} → ${ok}`,

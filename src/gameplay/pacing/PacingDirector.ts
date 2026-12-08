@@ -503,13 +503,21 @@ export class PacingDirector implements ISystem {
   /** True when a new spawn warning may start now (group: same-card orders skip the 0.8 s gap). */
   public spawnWarningAllowed(now: number, group: number): boolean {
     const er = this.er;
-    if (er.state !== "PHASE" || er.crescendo || !er.spawnsAllowed) return false;
-    if (now < this.hurtNoSpawnUntil || now < this.hitLullUntil || now < this.spawnFreezeUntil) return false;
-    if (now < this.trapUntil || now < this.iframeGraceUntil) return false;
-    if (this.screenOwnerTelegraph >= 0) return false;
-    if (group !== this.lastThreatGroup && now - this.lastThreatStartAt < PACING.MIN_THREAT_GAP) return false;
-    return true;
+    let why = "";
+    if (er.state !== "PHASE" || er.crescendo || !er.spawnsAllowed) why = "state";
+    else if (now < this.hurtNoSpawnUntil) why = "hurt lull";
+    else if (now < this.hitLullUntil) why = "hit lull";
+    else if (now < this.spawnFreezeUntil) why = "attack waiting";
+    else if (now < this.trapUntil) why = "trapped";
+    else if (now < this.iframeGraceUntil) why = "i-frames";
+    else if (this.screenOwnerTelegraph >= 0) why = "gather/rain";
+    else if (group !== this.lastThreatGroup && now - this.lastThreatStartAt < PACING.MIN_THREAT_GAP) why = "threat gap";
+    this.spawnBlock = why;
+    return why === "";
   }
+
+  /** Why the last spawn check failed ("" = allowed); debug overlay. */
+  public spawnBlock = "";
 
   private maxArmed(): number {
     return PACING.MAX_ARMED_BUGS[this.pi()];

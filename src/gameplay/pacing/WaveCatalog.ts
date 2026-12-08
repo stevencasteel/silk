@@ -88,7 +88,8 @@ export class WaveCatalog {
       for (let i = this.bag.length - 1; i >= 0; i--) {
         const id = this.bag[i];
         const w = PACING.WAVES[id];
-        if (id === this.last && this.bag.length > 1) continue;
+        // No card twice in a row, unless it is the only one that can play (pass 1).
+        if (pass === 0 && id === this.last) continue;
         if (progress < w.unlock) continue;
         const used = this.lastUsed.get(id);
         if (used !== undefined && now - used < w.cooldown) continue;
@@ -99,10 +100,7 @@ export class WaveCatalog {
         return id;
       }
       // Everything left in the bag is blocked: refill once and try again.
-      if (pass === 0) {
-        if (this.bag.length === this.countPhase(phase)) break;
-        this.refill(phase);
-      }
+      if (pass === 0 && this.bag.length !== this.countPhase(phase)) this.refill(phase);
     }
     return null;
   }
