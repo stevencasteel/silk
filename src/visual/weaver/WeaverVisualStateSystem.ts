@@ -66,6 +66,20 @@ export const weaverVisual: WeaverVisualReadout = {
   convulse: false
 };
 
+let forcedVisual: { state: WeaverVisualState; kind: TelegraphKind | null; windup: number } | null = null;
+
+/** Dev only (`?debug=matlab`): pin the Weaver's visual state. */
+export function setForcedWeaverVisual(v: { state: WeaverVisualState; kind: TelegraphKind | null; windup: number } | null): void {
+  forcedVisual = v;
+}
+
+/** Dev only: jump the visual phase (cracks open as in play). */
+export function forceWeaverVisualPhase(phase: 1 | 2 | 3): void {
+  weaverVisual.phase = phase;
+  weaverVisual.crackTarget = phase - 1;
+  weaverVisual.blinkSerial++;
+}
+
 const SHOCK = WEAVER_ATTACKS.SHOCKWAVE;
 const DASH = WEAVER_AI_TUNING.DASH;
 
@@ -193,7 +207,11 @@ export class WeaverVisualStateSystem implements ISystem {
     let kind: TelegraphKind | null = null;
     let windup = this.lastTelegraphDur > 0 ? this.lastTelegraphDur : 1;
 
-    if (v.wp2Live) {
+    if (forcedVisual) {
+      state = forcedVisual.state;
+      kind = forcedVisual.kind;
+      windup = forcedVisual.windup;
+    } else if (v.wp2Live) {
       state = cosmetic?.visualState ?? runtime.weaverReadout.visualState;
       kind = cosmetic?.telegraph !== undefined ? cosmetic.telegraph : runtime.weaverReadout.telegraph;
     } else if (ai) {

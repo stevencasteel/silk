@@ -32,9 +32,16 @@ import {
 
 const legacy: AttackReadout = createAttackReadout();
 let wp1Live = false;
+let forced: AttackReadout | null = null;
+
+/** Dev only (`?debug=matlab`): drive every power readout consumer from a fake readout. */
+export function setForcedAttackReadout(r: AttackReadout | null): void {
+  forced = r;
+}
 
 /** The readout every WP7 consumer reads. */
 export function attackReadoutOf(runtime: RuntimeState): AttackReadout {
+  if (forced) return forced;
   if (!wp1Live) {
     const r = runtime.attackReadout;
     if (r.drawTime > 0 || r.phase !== "FREE") wp1Live = true;

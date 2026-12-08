@@ -245,6 +245,8 @@ export const TELEGRAPH_DRAW = {
   CAUTION_I: 2.0, CAUTION_I_END: 3.0, DANGER_I: 2.5,
   /** Legacy-bridge charge time when WP2 has not landed (seconds). */
   LEGACY_SHOT_T: 1.0,
+  /** EXPOSED silk-star bracket radius on the sigil (u). */
+  EXPOSED_R: 1.5,
   GROUP: 2,
 } as const;
 
