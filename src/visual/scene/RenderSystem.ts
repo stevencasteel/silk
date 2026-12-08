@@ -1,27 +1,56 @@
-import { ISystem } from "../../contracts/ISystem";
+import type { ISystem } from "../../contracts/ISystem";
 import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
 import { ArenaGeometry } from "../mesh/ArenaGeometry";
-import { POST_PROCESSING_PRESETS, LIGHTING_RIG, PHOTOSENSITIVITY } from "../../core/engine/ArenaConfig";
+import { LIGHTING_RIG, POST_PROCESSING_PRESETS } from "../../core/engine/ArenaConfig";
+import { POST_V2, WORLD_FOG } from "../../core/config/world";
 import type { IFlashLimiter } from "../../contracts/IServices";
-import { VisualRegistry } from "./VisualRegistry";
-import { IEventBroker } from "../../contracts/ICore";
+import type { VisualRegistry } from "./VisualRegistry";
+import type { IEventBroker } from "../../contracts/ICore";
 import { GameEvent } from "../../core/events/GameEvents";
 import { SubscriptionTracker } from "../../core/utils/EngineUtils";
 import { ProceduralTextureGenerator } from "./ProceduralTextureGenerator";
 import { createStudioEnvironment } from "../lighting/EnvironmentStudio";
 import { AtmosphereLayer } from "./AtmosphereLayer";
+import { HaloGrate } from "./HaloGrate";
 import { getQualityTier } from "./QualityTier";
+import { palLinear } from "../../core/engine/Palette";
+import { readMeshMeta } from "../meshMeta";
+import { WORLD_GRADE_STATE } from "../lighting/WorldGradePlugin";
+import type { RuntimeState } from "../../core/engine/RuntimeState";
+import type { ServiceRegistry } from "../../core/engine/ServiceRegistry";
+import type { Settings } from "../../core/config/settings";
+import type { PostFxController } from "./PostFxController";
+import type { ShaftRegistry } from "./ShaftRegistry";
+import type { TextureLibrary } from "../textures/TextureLibrary";
 import * as BABYLON from "@babylonjs/core";
 
+/** Everything RenderSystem needs from the world-art installer (07 §4.10). */
+export interface WorldArtBinding {
+  runtime: RuntimeState;
+  services: ServiceRegistry;
+  textures: TextureLibrary;
+  postFx: PostFxController;
+  registry: ShaftRegistry;
+  /** Kicked off at install time so authored files and fallbacks load during the earlier init phases. */
+  texturePreload: Promise<void>;
+  texturePreloadProgress: () => number;
+}
+
 /**
- * Owns the Babylon engine, scene, camera and the post-processing stack.
+ * Owns the Babylon engine, scene, camera and the post stack (02 §10).
  *
- * Stack, in order: SSAO (high tier) -> HDR scene -> glow layer for emissive
- * parts -> bloom -> ACES tonemap with a cinematic colour grade -> chromatic
- * aberration, grain and vignette driven by gameplay (damage, tension, flings).
+ * Stack: SSAO (HIGH) → HDR scene with linear FOG → glow layer (exactly the
+ * meshes with `metadata.glow`) → bloom (threshold 1.0: environment emissives
+ * ≤ 0.9 never bloom) → ACES + ColorCurves grade → CA, grain, neutral VOID
+ * vignette. Every runtime change to the grade goes through `services.postFx`
+ * (PostFxController), which is photosensitivity-gated.
+ *
+ * Boot stages: TEXTURES (byte-accurate when a manifest exists) and SHADERS.
+ * A lost WebGL context publishes BOOT_FAILED { code: 'CONTEXT_LOST' }.
  */
 export class RenderSystem implements ISystem {
   readonly phase = SystemPhase.PostRender;
+  readonly timeDomain = "real" as const;
   // After the world is spawned, so the arena and shader compile see every mesh.
   readonly initPhase = InitPhase.UI;
 
@@ -31,27 +60,18 @@ export class RenderSystem implements ISystem {
   private pipeline: BABYLON.DefaultRenderingPipeline | null = null;
   private ssao: BABYLON.SSAO2RenderingPipeline | null = null;
   private glow: BABYLON.GlowLayer | null = null;
-  private atmosphere: AtmosphereLayer | null = null;
+  private arena: ArenaGeometry | null = null;
   private _tracker = new SubscriptionTracker();
+  private world: WorldArtBinding | null = null;
+  private baseScaling = 1;
+  private readonly readyCallbacks: ((scene: BABYLON.Scene, camera: BABYLON.Camera) => void)[] = [];
 
-  // Gameplay-driven grading targets, eased every frame.
-  private aberration = 0;
-  private damagePulse = 0;
-  private tension = 0;
-  private launchKick = 0;
-  private time = 0;
-  /** Photosensitivity gate (TD10); set by the composition root. Reads through on use. */
-  private flashGate: (() => IFlashLimiter) | null = null;
+  public atmosphere: AtmosphereLayer | null = null;
+  public halo: HaloGrate | null = null;
 
-  /** INT: vignette pulses and exposure kicks are flashes and go through the limiter. */
+  /** Kept for the composition root (INT: the limiter is read from services now). */
   public setFlashLimiter(gate: () => IFlashLimiter): void {
-    this.flashGate = gate;
-  }
-
-  private flashGranted(kind: "VIGNETTE" | "EXPOSURE", areaFrac: number, intensity: number): boolean {
-    if (!this.flashGate) return true;
-    const grant = this.flashGate().request(kind, areaFrac, intensity);
-    return grant === "GRANTED" || grant === "MERGED";
+    void gate;
   }
 
   constructor(
@@ -61,6 +81,10 @@ export class RenderSystem implements ISystem {
   ) {
     this.canvas = canvas;
     const tier = getQualityTier();
+    if (!BABYLON.Engine.isSupported()) {
+      // bootstrap.ts surfaces the message; the Engine maps "WebGL" to WEBGL_UNAVAILABLE.
+      throw new Error("WebGL unavailable: this browser or device cannot run WebGL 2/1.");
+    }
     this.engine = new BABYLON.Engine(
       this.canvas,
       tier.msaaSamples > 1,
@@ -68,14 +92,24 @@ export class RenderSystem implements ISystem {
         preserveDrawingBuffer: false,
         stencil: true,
         powerPreference: "high-performance",
-        antialias: tier.msaaSamples > 1
+        antialias: tier.msaaSamples > 1,
       },
       true
     );
-    this.engine.setHardwareScalingLevel(tier.hardwareScaling);
+    this.baseScaling = tier.hardwareScaling;
+    this.engine.setHardwareScalingLevel(this.baseScaling);
+    this.engine.onContextLostObservable.add(() => {
+      this.broker.publish(GameEvent.BOOT_FAILED, { code: "CONTEXT_LOST", detail: "The WebGL context was lost." });
+    });
+
     this.scene = new BABYLON.Scene(this.engine);
-    this.scene.clearColor = new BABYLON.Color4(0.012, 0.005, 0.022, 1.0);
-    this.scene.ambientColor = new BABYLON.Color3(0, 0, 0);
+    const clear = palLinear("VOID", { r: 0, g: 0, b: 0 });
+    this.scene.clearColor = new BABYLON.Color4(clear.r, clear.g, clear.b, 1);
+    this.scene.ambientColor = BABYLON.Color3.Black();
+    this.scene.fogMode = BABYLON.Scene.FOGMODE_LINEAR;
+    this.scene.fogStart = WORLD_FOG.START;
+    this.scene.fogEnd = WORLD_FOG.END;
+    palLinear(WORLD_FOG.TOKEN, this.scene.fogColor);
     // Nothing is picked with the pointer; skip the per-move raycasts.
     this.scene.skipPointerMovePicking = true;
 
@@ -92,249 +126,236 @@ export class RenderSystem implements ISystem {
     this.visualRegistry.setScene(this.scene);
   }
 
+  /** Called by installWorldArt (07 §4.10) before init. */
+  public attachWorld(binding: WorldArtBinding): void {
+    this.world = binding;
+  }
+
+  /** Runs `cb` once the camera and post stack exist (debug views). */
+  public onReady(cb: (scene: BABYLON.Scene, camera: BABYLON.Camera) => void): void {
+    this.readyCallbacks.push(cb);
+  }
+
+  public getScene(): BABYLON.Scene | null {
+    return this.scene;
+  }
+
+  public getEngine(): BABYLON.Engine | null {
+    return this.engine;
+  }
+
+  public getPipeline(): BABYLON.DefaultRenderingPipeline | null {
+    return this.pipeline;
+  }
+
   public async init(): Promise<void> {
     const scene = this.scene!;
     const tier = getQualityTier();
     const preset = POST_PROCESSING_PRESETS;
+    const world = this.world;
 
-    this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-      status: "Lighting the shaft..."
-    });
     await this.warnIfSoftwareRendering();
+
+    // ---- TEXTURES stage (04 §5.3): authored files or seeded fallbacks -------
+    if (world) {
+      let done = false;
+      void world.texturePreload.then(() => {
+        done = true;
+      });
+      while (!done) {
+        this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { stage: "TEXTURES", stageProgress: world.texturePreloadProgress() });
+        await Promise.race([world.texturePreload, new Promise<void>((r) => setTimeout(r, 100))]);
+      }
+      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { stage: "TEXTURES", stageProgress: 1 });
+    }
 
     const camera = new BABYLON.FreeCamera(
       "renderCamera",
-      new BABYLON.Vector3(
-        preset.CAMERA.DEFAULT_POS.x,
-        preset.CAMERA.DEFAULT_POS.y,
-        preset.CAMERA.DEFAULT_POS.z
-      ),
+      new BABYLON.Vector3(preset.CAMERA.DEFAULT_POS.x, preset.CAMERA.DEFAULT_POS.y, preset.CAMERA.DEFAULT_POS.z),
       scene
     );
-    camera.setTarget(
-      new BABYLON.Vector3(
-        preset.CAMERA.DEFAULT_TARGET.x,
-        preset.CAMERA.DEFAULT_TARGET.y,
-        preset.CAMERA.DEFAULT_TARGET.z
-      )
-    );
+    camera.setTarget(new BABYLON.Vector3(preset.CAMERA.DEFAULT_TARGET.x, preset.CAMERA.DEFAULT_TARGET.y, preset.CAMERA.DEFAULT_TARGET.z));
     camera.fovMode = BABYLON.Camera.FOVMODE_HORIZONTAL_FIXED;
     // Tight near/far planes give the depth buffer (and SSAO) real precision.
     camera.minZ = 4;
-    camera.maxZ = 140;
+    camera.maxZ = 160;
     scene.activeCamera = camera;
 
     const env = await createStudioEnvironment(scene, tier.name === "high" ? 256 : 128);
-    if (env) {
-      scene.environmentTexture = env;
-      scene.environmentIntensity = LIGHTING_RIG.ENVIRONMENT_INTENSITY;
-    }
+    if (env) scene.environmentTexture = env;
 
     const pipeline = new BABYLON.DefaultRenderingPipeline("defaultPipeline", true, scene, [camera]);
     pipeline.samples = tier.msaaSamples;
     pipeline.fxaaEnabled = tier.msaaSamples <= 1;
-
     pipeline.bloomEnabled = true;
-    pipeline.bloomThreshold = 0.82;
-    pipeline.bloomWeight = 0.42;
-    pipeline.bloomKernel = 64;
-    pipeline.bloomScale = 0.5;
-
+    pipeline.bloomThreshold = POST_V2.BLOOM.threshold;
+    pipeline.bloomWeight = POST_V2.BLOOM.weight;
+    pipeline.bloomKernel = POST_V2.BLOOM.kernel;
+    pipeline.bloomScale = POST_V2.BLOOM.scale;
     pipeline.imageProcessingEnabled = true;
-    const ip = pipeline.imageProcessing;
-    ip.toneMappingEnabled = true;
-    ip.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
-    ip.exposure = 1.22;
-    ip.contrast = 1.25;
-    ip.vignetteEnabled = true;
-    ip.vignetteWeight = 2.2;
-    ip.vignetteStretch = 0.25;
-    ip.vignetteColor = new BABYLON.Color4(0.03, 0.0, 0.07, 1);
-    ip.vignetteBlendMode = BABYLON.ImageProcessingConfiguration.VIGNETTEMODE_MULTIPLY;
-    ip.ditheringEnabled = true;
-    ip.ditheringIntensity = 1 / 255;
-
-    // Cinematic grade: cool violet shadows, warm highlights, rich midtones.
-    const curves = new BABYLON.ColorCurves();
-    curves.globalSaturation = 12;
-    curves.shadowsHue = 265;
-    curves.shadowsDensity = 35;
-    curves.shadowsSaturation = 40;
-    curves.shadowsExposure = -6;
-    curves.midtonesHue = 200;
-    curves.midtonesDensity = 8;
-    curves.highlightsHue = 35;
-    curves.highlightsDensity = 18;
-    curves.highlightsSaturation = 20;
-    ip.colorCurvesEnabled = true;
-    ip.colorCurves = curves;
-
     pipeline.chromaticAberrationEnabled = true;
-    pipeline.chromaticAberration.aberrationAmount = 0.0;
-    pipeline.chromaticAberration.radialIntensity = 1.4;
-
-    pipeline.grainEnabled = true;
-    pipeline.grain.intensity = 7;
+    pipeline.chromaticAberration.aberrationAmount = 0;
+    pipeline.chromaticAberration.radialIntensity = 1.2;
+    // Grain: animated on HIGH, off on LOW, static under reduced motion (02 §10, §4.8).
+    pipeline.grainEnabled = tier.name === "high" && POST_V2.GRAIN.animatedOnHigh;
+    pipeline.grain.intensity = POST_V2.GRAIN.amount;
     pipeline.grain.animated = true;
-
     pipeline.sharpenEnabled = tier.name === "high";
-    pipeline.sharpen.edgeAmount = 0.18;
+    pipeline.sharpen.edgeAmount = 0.12;
     pipeline.sharpen.colorAmount = 1.0;
     this.pipeline = pipeline;
+    if (world) {
+      world.postFx.attach(pipeline);
+      world.postFx.applyBase();
+    }
 
     if (tier.ssao && BABYLON.SSAO2RenderingPipeline.IsSupported) {
       const ssao = new BABYLON.SSAO2RenderingPipeline("ssao", scene, { ssaoRatio: 0.5, blurRatio: 1 }, [camera]);
       ssao.radius = 1.6;
-      ssao.totalStrength = 1.1;
+      ssao.totalStrength = 1.0;
       ssao.base = 0.08;
       ssao.samples = 12;
-      ssao.maxZ = 140;
+      ssao.maxZ = 160;
       ssao.minZAspect = 0.4;
       ssao.expensiveBlur = true;
       this.ssao = ssao;
     }
 
-    // Selective glow for emissive detail (eyes, spikes, ticks, tether, sparks).
+    // Glow is opt-in per asset (02 pillar 5): exactly the meshes whose
+    // factory set `metadata.glow`. Everything else renders black (occluder).
     const glow = new BABYLON.GlowLayer("emissiveGlow", scene, {
       mainTextureRatio: tier.glowRatio,
-      blurKernelSize: tier.name === "high" ? 48 : 24
+      blurKernelSize: tier.name === "high" ? POST_V2.GLOW_LAYER.blurKernel.HIGH : POST_V2.GLOW_LAYER.blurKernel.LOW,
     });
-    glow.intensity = 0.85;
-    // Only small emissive accents glow. Large emissive surfaces (the Weaver's
-    // abdomen, health-bug cores, the cocoon) would bloom into flat blobs.
-    const glowNames = /^(leftTick|rightTick|spike|head_spike|spikeL|spikeR|eye|eyeL|eyeR|weaver_eye|foot|footL|footR|ring|stripL|stripR|hLineL|hLineR|heal_particle|girder_lamp|tether)/;
+    glow.intensity = POST_V2.GLOW_LAYER.intensity;
     glow.customEmissiveColorSelector = (mesh, _subMesh, material, result) => {
+      const g = readMeshMeta(mesh)?.glow;
       const emissive = (material as BABYLON.Material & { emissiveColor?: BABYLON.Color3 }).emissiveColor;
-      if (emissive && glowNames.test(mesh.name)) {
-        result.set(emissive.r, emissive.g, emissive.b, 1);
+      if (g && emissive) {
+        result.set(emissive.r * g.intensity, emissive.g * g.intensity, emissive.b * g.intensity, 1);
       } else {
         result.set(0, 0, 0, 0);
       }
     };
     this.glow = glow;
 
-    this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-      status: "Building 3D arena geometry..."
-    });
-    const arenaGeo = new ArenaGeometry(scene);
-    await arenaGeo.generateElevatorShaft();
-
+    if (world) {
+      this.arena = new ArenaGeometry(scene, world.textures, world.registry, tier);
+      await this.arena.generateElevatorShaft();
+    }
+    this.halo = new HaloGrate(scene);
     this.atmosphere = new AtmosphereLayer(scene, tier);
-    // Atmosphere sprites are additive and self-lit; keep them out of the glow pass.
+    // Additive sprites are self-lit: keep them out of the glow pass entirely.
     for (const m of this.atmosphere.meshes) glow.addExcludedMesh(m);
+    for (const m of this.halo.meshes) glow.addExcludedMesh(m);
+    if (world) for (const m of world.registry.additive) glow.addExcludedMesh(m as BABYLON.Mesh);
 
     this.subscribe();
     window.addEventListener("resize", this.handleResize);
     this.handleResize();
+    for (const cb of this.readyCallbacks) cb(scene, camera);
   }
 
   /**
    * Compiles every material against the final light rig and environment and
    * pushes a few frames through the GPU, so the first seconds of play never
-   * stall on a shader compile.
+   * stall on a shader compile (SHADERS stage).
    */
   public async warmUp(): Promise<void> {
     const scene = this.scene;
     const engine = this.engine;
     if (!scene || !engine) return;
 
-    this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
-      status: "Compiling shaders (this may take a moment)..."
-    });
-
     const compiles: Promise<void>[] = [];
-    for (const mesh of scene.meshes) {
-      const material = mesh.material;
-      if (!material || typeof material.forceCompilationAsync !== "function") continue;
+    let done = 0;
+    const meshes = scene.meshes.filter((m) => m.material && typeof m.material.forceCompilationAsync === "function");
+    const total = Math.max(1, meshes.length);
+    for (const mesh of meshes) {
       compiles.push(
         Promise.race([
-          material.forceCompilationAsync(mesh).catch(() => undefined),
-          new Promise<void>((resolve) => setTimeout(resolve, 4000))
-        ])
+          mesh.material!.forceCompilationAsync(mesh).catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+        ]).then(() => {
+          done++;
+          if (done % 8 === 0) this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { stage: "SHADERS", stageProgress: (done / total) * 0.9 });
+        })
       );
     }
     await Promise.all(compiles);
 
-    await Promise.race([
-      scene.whenReadyAsync(),
-      new Promise<void>((resolve) => setTimeout(resolve, 15000))
-    ]).catch((err) => console.warn("RenderSystem: ready check failed:", err));
+    await Promise.race([scene.whenReadyAsync(), new Promise<void>((resolve) => setTimeout(resolve, 15000))]).catch((err) =>
+      console.warn("RenderSystem: ready check failed:", err)
+    );
 
     for (let i = 0; i < 3; i++) {
       engine.beginFrame();
       scene.render();
       engine.endFrame();
     }
+    this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { stage: "SHADERS", stageProgress: 1 });
+  }
+
+  private applySettings(s: Readonly<Partial<Settings>>): void {
+    const engine = this.engine;
+    if (!engine) return;
+    const scale = s.renderScale === undefined || s.renderScale === "AUTO" ? 1 : s.renderScale;
+    engine.setHardwareScalingLevel(this.baseScaling / Math.max(0.25, scale));
+    if (this.pipeline) this.pipeline.grain.animated = !(s.reducedMotionEffective ?? false);
   }
 
   private subscribe(): void {
+    const world = this.world;
+    this._tracker.add(
+      this.broker.subscribe(GameEvent.SETTINGS_CHANGED, ({ settings }) => this.applySettings(settings))
+    );
+    if (world) this.applySettings(world.runtime.settings);
+    this._tracker.add(this.broker.subscribe(GameEvent.GAME_RESET, () => world?.postFx.reset()));
+    if (!world || world.services.isProvided("shake")) return;
+
+    // Legacy feedback (until WP4's FeedbackDirector owns these). 02 §10/§12:
+    // never full-screen red, no CA for player damage, zero-damage hits show nothing.
+    const fx = world.postFx;
     this._tracker.add(
       this.broker.subscribe(GameEvent.PLAYER_DAMAGED, (p) => {
-        // Zero-damage web hits and i-frame-absorbed hits show no CA and no vignette pulse (05 §2).
         if (!p || p.amount <= 0 || p.blocked) return;
-        this.aberration = Math.max(this.aberration, PHOTOSENSITIVITY.CA_MAX);
-        if (this.flashGranted("VIGNETTE", 0.4, 1)) this.damagePulse = 1;
+        fx.pulseVignette(POST_V2.VIGNETTE.DAMAGE_PULSE.add, POST_V2.VIGNETTE.DAMAGE_PULSE.dur);
+        fx.desaturate(POST_V2.DESAT.DAMAGE.amount, POST_V2.DESAT.DAMAGE.dur);
       })
     );
     this._tracker.add(
-      this.broker.subscribe(GameEvent.WEAVER_DAMAGED, () => {
-        this.aberration = Math.max(this.aberration, PHOTOSENSITIVITY.CA_MAX * 0.6);
-      })
+      this.broker.subscribe(GameEvent.PLAYER_WEBBED, () => fx.desaturate(POST_V2.DESAT.WEBBED.amount, POST_V2.DESAT.WEBBED.dur))
     );
+    this._tracker.add(this.broker.subscribe(GameEvent.WEAVER_DAMAGED, () => fx.chromatic(POST_V2.CA.BOSS_HIT, 0.3)));
+    this._tracker.add(this.broker.subscribe(GameEvent.WEAVER_DIED, () => fx.chromatic(POST_V2.CA.BOSS_DEATH, 0.6)));
     this._tracker.add(
-      this.broker.subscribe(GameEvent.TETHER_TENSION_CHANGE, ({ tension }) => {
-        this.tension = tension;
-      })
-    );
-    this._tracker.add(
-      this.broker.subscribe(GameEvent.PLAYER_STATE_CHANGE, (payload) => {
-        if (payload.state === "LAUNCHING" && payload.launchPower !== undefined) {
-          if (payload.launchPower >= 0.72) {
-            this.aberration = Math.max(this.aberration, PHOTOSENSITIVITY.CA_MAX * 0.5 * payload.launchPower);
-          }
-          if (this.flashGranted("EXPOSURE", 1, payload.launchPower)) {
-            this.launchKick = Math.max(this.launchKick, payload.launchPower);
-          }
-        }
-      })
-    );
-    this._tracker.add(
-      this.broker.subscribe(GameEvent.GAME_RESET, () => {
-        this.aberration = 0;
-        this.damagePulse = 0;
-        this.launchKick = 0;
-        this.tension = 0;
-      })
+      this.broker.subscribe(GameEvent.PLAYER_HEALTH_CHANGED, ({ hp }) => fx.setLowHp(hp === 1))
     );
   }
 
   public update(dt: number): void {
-    this.time += dt;
-    this.aberration = Math.max(0, this.aberration - dt * PHOTOSENSITIVITY.CA_MAX * 2.5);
-    this.damagePulse = Math.max(0, this.damagePulse - dt * 2.4);
-    this.launchKick = Math.max(0, this.launchKick - dt * 3.0);
+    const world = this.world;
+    if (!world) return;
+    world.postFx.setStrikeVignette(world.runtime.attackReadout.power === "STRIKE");
+    world.postFx.update(dt);
   }
 
   public render(): void {
     const scene = this.scene;
     const engine = this.engine;
     if (!scene || !engine || !scene.activeCamera) return;
+    const world = this.world;
+    const realDt = Math.min(0.1, engine.getDeltaTime() / 1000);
+    const clock = world?.runtime.clock;
+    // Babylon-native time follows the sim (05 §4.3): animations freeze with the impact frame.
+    const simScale = clock ? (clock.frozen ? 0 : clock.simScale) : 1;
+    scene.animationTimeScale = simScale;
+    const rm = world?.runtime.settings.reducedMotionEffective ?? false;
+    WORLD_GRADE_STATE.viewH = engine.getRenderHeight();
+    WORLD_GRADE_STATE.envScale = world?.registry.envScale ?? 1;
 
-    if (this.pipeline) {
-      const ip = this.pipeline.imageProcessing;
-      // Tension closes the frame in; a hit flashes it red-violet and desaturates.
-      const strain = Math.max(0, (this.tension - 0.427) / 0.573);
-      ip.vignetteWeight = 2.2 + strain * 1.6 + this.damagePulse * 2.5;
-      ip.vignetteColor.r = 0.03 + this.damagePulse * 0.35;
-      if (ip.colorCurves) {
-        ip.colorCurves.globalSaturation = 12 - this.damagePulse * 60 + strain * 10;
-      }
-      ip.exposure = 1.22 + this.launchKick * PHOTOSENSITIVITY.EXPOSURE_KICK_MAX;
-      this.pipeline.chromaticAberration.aberrationAmount = this.aberration;
-    }
-    if (this.atmosphere) {
-      this.atmosphere.update(scene.activeCamera, engine.getDeltaTime() / 1000);
-    }
+    const camY = scene.activeCamera.position.y;
+    this.halo?.update(realDt, camY, !rm, simScale);
+    this.atmosphere?.update(scene.activeCamera, realDt, simScale, rm);
 
     engine.beginFrame();
     scene.render();
@@ -351,7 +372,7 @@ export class RenderSystem implements ISystem {
       console.warn("Software rendering detected:", renderer);
       this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
         status:
-          "PERFORMANCE ALERT: your browser is rendering on the CPU. Turn on hardware acceleration in its settings for smooth play."
+          "PERFORMANCE ALERT: your browser is rendering on the CPU. Turn on hardware acceleration in its settings for smooth play.",
       });
       await new Promise<void>((resolve) => setTimeout(resolve, 3000));
     }
@@ -365,6 +386,10 @@ export class RenderSystem implements ISystem {
     window.removeEventListener("resize", this.handleResize);
     this._tracker.clear();
     this.atmosphere?.dispose();
+    this.halo?.dispose();
+    this.arena?.dispose();
+    this.world?.registry.clear();
+    this.world?.textures.dispose();
     this.glow?.dispose();
     this.ssao?.dispose();
     this.pipeline?.dispose();

@@ -1,606 +1,542 @@
-import { configurePBRTextures } from "../../core/utils/EngineUtils";
 import * as BABYLON from "@babylonjs/core";
-import { ARENA_CONFIG } from "../../core/engine/ArenaConfig";
-import { ProceduralTextureGenerator } from "../scene/ProceduralTextureGenerator";
+import type { ITextureLibrary, TextureHandle } from "../../contracts/IServices";
+import type { TextureId } from "../../core/config/textures";
+import { CANONICAL_UNITS, POST_PROCESSING_PRESETS } from "../../core/engine/ArenaConfig";
+import {
+  GRIME_DECALS,
+  SHAFT_LAYOUT,
+  SODIUM_LAMPS,
+  WORLD_MATERIALS,
+  WORLD_QUALITY,
+} from "../../core/config/world";
+import { palCss, palLinear, palLinearScaled, type PaletteToken } from "../../core/engine/Palette";
+import { SeededRng } from "../../core/utils/SeededRng";
+import { markGlow } from "../meshMeta";
+import { bindNr, bindTintedAlbedo } from "../textures/bindTintedAlbedo";
+import { WorldGradePlugin } from "../lighting/WorldGradePlugin";
+import type { LampRig, LampSide, ShaftRegistry } from "../scene/ShaftRegistry";
+import { StencilNumerals } from "../scene/StencilNumerals";
+import { ForegroundCards } from "../scene/ForegroundCards";
+import type { QualityTier } from "../scene/QualityTier";
 
+/**
+ * The shaft (02 §5–§7.8, §8 lamps, D17 pools, R6 lane). Built once; the
+ * systems that animate it get their handles through the ShaftRegistry.
+ *
+ *   L0  far matte (z +40, parallax 0.5) seen through the central opening
+ *   L1  BACK_PANEL bays at z +20 framing the opening (|x| > 7.2), girders,
+ *       rails, cables, stencils and grime only at |x| > 8
+ *   L2  cling walls: CLING_CONCRETE board-formed concrete at x = ±15, running
+ *       deep so their inner faces read in perspective as the outer thirds;
+ *       sodium lamps in STEEL cages with fake pools on the wall
+ *   L3  VOID foreground silhouettes (ForegroundCards)
+ *
+ * Albedos follow D19 (`bindTintedAlbedo`: the surface averages to its token),
+ * so the same scene reads right with authored files or the seeded
+ * procedural fallbacks. Every world PBR material carries WorldGradePlugin.
+ */
 export class ArenaGeometry {
-  constructor(private scene: BABYLON.Scene) {}
+  private readonly disposables: { dispose(): void }[] = [];
+  private stencils: StencilNumerals | null = null;
+  private foreground: ForegroundCards | null = null;
+  private readonly height = 170;
+  private readonly baseY = POST_PROCESSING_PRESETS.CAMERA.DEFAULT_POS.y;
+
+  constructor(
+    private readonly scene: BABYLON.Scene,
+    private readonly textures: ITextureLibrary,
+    private readonly registry: ShaftRegistry,
+    private readonly tier: QualityTier
+  ) {}
+
+  private async tex(id: TextureId): Promise<TextureHandle | null> {
+    try {
+      return await this.textures.get(id, this.scene);
+    } catch {
+      return null;
+    }
+  }
+
+  private grade = (mat: BABYLON.PBRMaterial): WorldGradePlugin | null => {
+    try {
+      return new WorldGradePlugin(mat);
+    } catch {
+      return null;
+    }
+  };
+
+  /** A world PBR surface: token-averaged albedo (D19), NR when present, world grade. */
+  private surface(
+    name: string,
+    token: PaletteToken,
+    handle: TextureHandle | null,
+    metallic: number,
+    roughness: number,
+    opts: { bump?: number; env?: number; f0?: number } = {}
+  ): BABYLON.PBRMaterial {
+    const mat = new BABYLON.PBRMaterial(name, this.scene);
+    mat.metallic = metallic;
+    bindTintedAlbedo(mat, handle, token);
+    if (handle?.nr) {
+      bindNr(mat, handle, opts.bump ?? 1);
+      // Baked absolute roughness lives in NR.a; the scalar becomes a multiplier.
+      mat.roughness = roughness;
+    } else {
+      mat.roughness = roughness;
+    }
+    mat.environmentIntensity = opts.env ?? 0.45;
+    mat.metallicF0Factor = opts.f0 ?? 0.5;
+    mat.enableSpecularAntiAliasing = true;
+    this.grade(mat);
+    this.disposables.push(mat);
+    return mat;
+  }
+
+  /** Rewrites a plane's UVs in world units (u along its width, v along its height). */
+  private static worldUVs(mesh: BABYLON.Mesh, w: number, h: number, tileU: number, tileV: number, u0 = 0, v0 = 0): void {
+    const uv = mesh.getVerticesData(BABYLON.VertexBuffer.UVKind);
+    if (!uv) return;
+    for (let i = 0; i < uv.length; i += 2) {
+      uv[i] = u0 + (uv[i] * w) / tileU;
+      uv[i + 1] = v0 + (uv[i + 1] * h) / tileV;
+    }
+    mesh.setVerticesData(BABYLON.VertexBuffer.UVKind, uv);
+  }
+
+  private lock(node: BABYLON.TransformNode, baseY: number): void {
+    this.registry.locked.push({ node, baseY });
+  }
+
+  private scrollTex(handle: TextureHandle | null, repeatLen: number, parallax = 1): void {
+    if (!handle) return;
+    const add = (t: unknown): void => {
+      if (t instanceof BABYLON.Texture && !this.registry.textures.some((s) => s.tex === t)) {
+        this.registry.textures.push({ tex: t, repeatLen, parallax });
+      }
+    };
+    add(handle.texture);
+    add(handle.nr);
+    if (handle.packed) for (const k of Object.keys(handle.packed)) add(handle.packed[k]);
+  }
 
   public async generateElevatorShaft(): Promise<void> {
-    const textureGen = new ProceduralTextureGenerator();
-    const isMobile = typeof window !== "undefined" && (window.innerWidth < 768 || navigator.maxTouchPoints > 0);
-    const wallRes = isMobile ? 256 : 512;
-    const panelRes = isMobile ? 256 : 512;
-    const backdropRes = isMobile ? 512 : 1024;
+    const scene = this.scene;
+    const L = SHAFT_LAYOUT;
+    const H = this.height;
+    const q = this.tier.name === "high" ? WORLD_QUALITY.HIGH : WORLD_QUALITY.LOW;
 
-    const wallMaterial = new BABYLON.PBRMaterial("wallMat", this.scene);
-    wallMaterial.metallic = 0.0;
-    wallMaterial.roughness = 0.85;
-    wallMaterial.albedoColor = new BABYLON.Color3(0.043, 0.051, 0.063);
-
-    // Concrete is a poor mirror: low F0 and damped reflections, or grazing
-    // camera angles turn the side walls into bright Fresnel mirrors.
-    wallMaterial.metallicF0Factor = 0.25;
-    wallMaterial.environmentIntensity = 0.35;
-
-    const panelMaterial = new BABYLON.PBRMaterial("panelMat", this.scene);
-    panelMaterial.metallic = 0.25;
-    panelMaterial.roughness = 0.65;
-    panelMaterial.albedoColor = new BABYLON.Color3(0.08, 0.09, 0.11);
-
-    const verticalGrooveMaterial = new BABYLON.PBRMaterial("grooveMat", this.scene);
-    verticalGrooveMaterial.albedoColor = new BABYLON.Color3(0.015, 0.015, 0.02);
-    verticalGrooveMaterial.roughness = 0.98;
-    verticalGrooveMaterial.metallic = 0.0;
-
-    panelMaterial.metallicF0Factor = 0.5;
-    panelMaterial.environmentIntensity = 0.5;
-
-    const backdropMaterial = new BABYLON.PBRMaterial("shaftBackdropMat", this.scene);
-    backdropMaterial.metallic = 0.0;
-    backdropMaterial.roughness = 0.94;
-    backdropMaterial.albedoColor = new BABYLON.Color3(0.026, 0.03, 0.037);
-    backdropMaterial.metallicF0Factor = 0.3;
-    backdropMaterial.environmentIntensity = 0.6;
-
-    const backdropPanelMaterial = new BABYLON.PBRMaterial("shaftBackdropPanelMat", this.scene);
-    backdropPanelMaterial.metallic = 0.05;
-    backdropPanelMaterial.roughness = 0.88;
-    backdropPanelMaterial.albedoColor = new BABYLON.Color3(0.038, 0.043, 0.052);
-
-    const backdropPanelMaterial2 = new BABYLON.PBRMaterial("shaftBackdropPanelMat2", this.scene);
-    backdropPanelMaterial2.metallic = 0.08;
-    backdropPanelMaterial2.roughness = 0.82;
-    backdropPanelMaterial2.albedoColor = new BABYLON.Color3(0.045, 0.051, 0.062);
-
-    const backdropPanelMaterial3 = new BABYLON.PBRMaterial("shaftBackdropPanelMat3", this.scene);
-    backdropPanelMaterial3.metallic = 0.03;
-    backdropPanelMaterial3.roughness = 0.91;
-    backdropPanelMaterial3.albedoColor = new BABYLON.Color3(0.032, 0.037, 0.045);
-
-    const backdropPanelMaterial4 = new BABYLON.PBRMaterial("shaftBackdropPanelMat4", this.scene);
-    backdropPanelMaterial4.metallic = 0.06;
-    backdropPanelMaterial4.roughness = 0.86;
-    backdropPanelMaterial4.albedoColor = new BABYLON.Color3(0.041, 0.047, 0.057);
-
-    const gashMaterial = new BABYLON.PBRMaterial("shaftGashMat", this.scene);
-    gashMaterial.albedoColor = new BABYLON.Color3(0.007, 0.008, 0.011);
-    gashMaterial.roughness = 1.0;
-    gashMaterial.metallic = 0.0;
-
-    const crackMaterial = new BABYLON.PBRMaterial("shaftCrackMat", this.scene);
-    crackMaterial.albedoColor = new BABYLON.Color3(0.005, 0.006, 0.008);
-    crackMaterial.roughness = 0.95;
-    crackMaterial.metallic = 0.0;
-
-    const dentMaterial = new BABYLON.PBRMaterial("shaftDentMat", this.scene);
-    dentMaterial.albedoColor = new BABYLON.Color3(0.012, 0.014, 0.018);
-    dentMaterial.roughness = 0.92;
-    dentMaterial.metallic = 0.05;
-
-    const texturesPromise = Promise.all([
-      textureGen
-        .generatePBRTextures("concreteWall", this.scene, {
-          resolution: wallRes,
-          noiseScale: 10.0,
-          bumpStrength: 2.5,
-          baseColor: new BABYLON.Color3(0.043, 0.051, 0.063),
-          roughnessMin: 0.75,
-          roughnessMax: 0.98,
-          metallic: 0.0
-        })
-        .then((textures) => {
-          configurePBRTextures(wallMaterial, textures);
-          // Box side faces span 4 (u) by 140 (v) units: tile so concrete keeps real scale.
-          tileTextures(textures, 0.7, ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT / 6);
-          wallMaterial.enableSpecularAntiAliasing = true;
-          wallMaterial.forceIrradianceInFragment = true;
-        }),
-
-      textureGen
-        .generatePBRTextures("scrollingPanel", this.scene, {
-          resolution: panelRes,
-          noiseScale: 16.0,
-          bumpStrength: 1.8,
-          baseColor: new BABYLON.Color3(0.08, 0.09, 0.11),
-          roughnessMin: 0.45,
-          roughnessMax: 0.75,
-          metallic: 0.2
-        })
-        .then((textures) => {
-          configurePBRTextures(panelMaterial, textures);
-          tileTextures(textures, 6, 1.5);
-          panelMaterial.enableSpecularAntiAliasing = true;
-          panelMaterial.forceIrradianceInFragment = true;
-        }),
-
-      textureGen
-        .generatePBRTextures("shaftBackdropConcrete", this.scene, {
-          resolution: backdropRes,
-          noiseScale: 14.0,
-          bumpStrength: 4.2,
-          baseColor: new BABYLON.Color3(0.026, 0.03, 0.037),
-          roughnessMin: 0.78,
-          roughnessMax: 0.99,
-          metallic: 0.0,
-          ridgeStrength: 0.22,
-          ridgeScale: 0.42,
-          ridgeDirectionX: 0.72,
-          ridgeDirectionY: 1.0,
-          colorVariation: 0.28
-        })
-        .then((textures) => {
-          configurePBRTextures(backdropMaterial, textures);
-          tileTextures(textures, 2.6, ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT / 11);
-          backdropMaterial.enableSpecularAntiAliasing = true;
-          backdropMaterial.forceIrradianceInFragment = true;
-        })
+    const [t01, t02, t03, t05, t05w, t13, t16] = await Promise.all([
+      this.tex("T01"),
+      this.tex("T02"),
+      this.tex("T03"),
+      this.tex("T05"),
+      this.tex("T05w"),
+      q.farMatte ? this.tex("T13") : Promise.resolve(null),
+      this.tex("T16"),
     ]);
 
-    await texturesPromise;
+    // ---- materials ------------------------------------------------------------
+    const cm = WORLD_MATERIALS.CLING_WALL;
+    const cling = this.surface("clingWallMat", cm.albedo, t01, cm.metallic, t01?.nr ? 1 : cm.baseRough, { env: 0.4, f0: 0.25 });
+    // Silk residue: a sheen lobe that only lights under the grazing candle (02 §7.8).
+    cling.sheen.isEnabled = true;
+    palLinear("PEARL", cling.sheen.color);
+    cling.sheen.intensity = 0.35;
+    cling.sheen.roughness = 0.35;
+    const residue = t01?.packed?.sheen as BABYLON.Texture | undefined;
+    if (residue) cling.sheen.texture = residue;
 
-    const wallThickness = 2.0;
-    const wallHeight = ARENA_CONFIG.VERTICAL.WALL_GEOMETRY_HEIGHT;
-    const wallX = ARENA_CONFIG.HORIZONTAL.WALL_GEOMETRY_X;
-    const backdropWidth = ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH * 1.92;
-    const backdropZ = 2.35;
+    const bm = WORLD_MATERIALS.BACK_PANEL;
+    const bays = this.surface("backPanelMat", bm.albedo, t02, bm.metallic, t02?.nr ? 1 : bm.baseRough, { bump: 0.5, env: 0.5 });
+    const openingSide = this.surface("shaftOpeningMat", "FAR_WALL", t02, 0.4, t02?.nr ? 1 : 0.7, { bump: 0.4, env: 0.2 });
+    const steel = this.surface("shaftSteelMat", WORLD_MATERIALS.GIRDER.albedo, t03, WORLD_MATERIALS.GIRDER.metallic,
+      t03?.nr ? 0.92 : WORLD_MATERIALS.GIRDER.roughness, { env: 0.6 });
+    const primer = this.surface("shaftPrimerMat", WORLD_MATERIALS.BRACKET.albedo, t03, WORLD_MATERIALS.BRACKET.metallic,
+      t03?.nr ? 1 : WORLD_MATERIALS.BRACKET.roughness, { env: 0.3 });
+    const cable = this.surface("shaftCableMat", "VOID", null, 0, 0.55, { env: 0.5 });
+    const farSteel = this.surface("shaftFarSteelMat", "FAR_WALL", null, 0.6, 0.6, { env: 0.15 });
 
-    const backWall = BABYLON.MeshBuilder.CreateBox(
-      "shaftBackdropWall",
-      { width: backdropWidth, height: wallHeight, depth: 0.36 },
-      this.scene
-    );
-    backWall.position.set(0, wallHeight * 0.1, backdropZ);
-    backWall.material = backdropMaterial;
-    backWall.receiveShadows = true;
+    // ---- L2 cling walls ---------------------------------------------------------
+    const wallDepth = L.BACK_Z - L.WALL_FRONT_Z + 0.5;
+    const wallZ = (L.BACK_Z + L.WALL_FRONT_Z) / 2;
+    for (const side of [-1, 1] as const) {
+      const wall = BABYLON.MeshBuilder.CreatePlane(`clingWall_${side}`, { width: wallDepth, height: H }, scene);
+      ArenaGeometry.worldUVs(wall, wallDepth, H, L.CLING_TILE_U, L.CLING_TILE_U, side > 0 ? 0.37 : 0);
+      wall.rotation.y = side < 0 ? -Math.PI / 2 : Math.PI / 2;
+      wall.position.set(side * L.WALL_INNER_X, this.baseY, wallZ);
+      wall.material = cling;
+      wall.receiveShadows = true;
+      wall.isPickable = false;
+      this.lock(wall, this.baseY);
+      this.disposables.push(wall);
 
-    const leftWall = BABYLON.MeshBuilder.CreateBox(
-      "leftWall",
-      { width: wallThickness, height: wallHeight, depth: 4 },
-      this.scene
-    );
-    leftWall.position.set(-wallX, wallHeight * 0.1, 0);
-    leftWall.material = wallMaterial;
-    leftWall.receiveShadows = true;
-
-    const rightWall = BABYLON.MeshBuilder.CreateBox(
-      "rightWall",
-      { width: wallThickness, height: wallHeight, depth: 4 },
-      this.scene
-    );
-    rightWall.position.set(wallX, wallHeight * 0.1, 0);
-    rightWall.material = wallMaterial;
-    rightWall.receiveShadows = true;
-
-    const leftGroove = BABYLON.MeshBuilder.CreateBox(
-      "leftWallGroove",
-      { width: 0.08, height: wallHeight, depth: 3.8 },
-      this.scene
-    );
-    leftGroove.position.set(-wallX + wallThickness / 2 - 0.04, wallHeight * 0.1, 0.02);
-    leftGroove.material = verticalGrooveMaterial;
-    leftGroove.receiveShadows = false;
-
-    const rightGroove = BABYLON.MeshBuilder.CreateBox(
-      "rightWallGroove",
-      { width: 0.08, height: wallHeight, depth: 3.8 },
-      this.scene
-    );
-    rightGroove.position.set(wallX - wallThickness / 2 + 0.04, wallHeight * 0.1, 0.02);
-    rightGroove.material = verticalGrooveMaterial;
-    rightGroove.receiveShadows = false;
-
-    const panelBase = BABYLON.MeshBuilder.CreateBox(
-      "panelBase",
-      { width: 1.0, height: 1.0, depth: 1.0 },
-      this.scene
-    );
-    panelBase.material = panelMaterial;
-    panelBase.isVisible = false;
-    panelBase.receiveShadows = true;
-
-    const ribBase = BABYLON.MeshBuilder.CreateBox(
-      "ribBase",
-      { width: 0.25, height: 1.0, depth: 1.0 },
-      this.scene
-    );
-    ribBase.material = verticalGrooveMaterial;
-    ribBase.isVisible = false;
-    ribBase.receiveShadows = true;
-
-    const backdropPanelBase = BABYLON.MeshBuilder.CreateBox(
-      "backdropPanelBase",
-      { width: 1.0, height: 1.0, depth: 0.08 },
-      this.scene
-    );
-    backdropPanelBase.material = backdropPanelMaterial;
-    backdropPanelBase.isVisible = false;
-    backdropPanelBase.receiveShadows = true;
-
-    const backdropPanelBase2 = BABYLON.MeshBuilder.CreateBox(
-      "backdropPanelBase2",
-      { width: 1.0, height: 1.0, depth: 0.08 },
-      this.scene
-    );
-    backdropPanelBase2.material = backdropPanelMaterial2;
-    backdropPanelBase2.isVisible = false;
-    backdropPanelBase2.receiveShadows = true;
-
-    const backdropPanelBase3 = BABYLON.MeshBuilder.CreateBox(
-      "backdropPanelBase3",
-      { width: 1.0, height: 1.0, depth: 0.08 },
-      this.scene
-    );
-    backdropPanelBase3.material = backdropPanelMaterial3;
-    backdropPanelBase3.isVisible = false;
-    backdropPanelBase3.receiveShadows = true;
-
-    const backdropPanelBase4 = BABYLON.MeshBuilder.CreateBox(
-      "backdropPanelBase4",
-      { width: 1.0, height: 1.0, depth: 0.08 },
-      this.scene
-    );
-    backdropPanelBase4.material = backdropPanelMaterial4;
-    backdropPanelBase4.isVisible = false;
-    backdropPanelBase4.receiveShadows = true;
-
-    const backdropGashBase = BABYLON.MeshBuilder.CreateBox(
-      "backdropGashBase",
-      { width: 1.0, height: 1.0, depth: 0.1 },
-      this.scene
-    );
-    backdropGashBase.material = gashMaterial;
-    backdropGashBase.isVisible = false;
-    backdropGashBase.receiveShadows = false;
-
-    const backdropCrackBase = BABYLON.MeshBuilder.CreateBox(
-      "backdropCrackBase",
-      { width: 1.0, height: 1.0, depth: 0.06 },
-      this.scene
-    );
-    backdropCrackBase.material = crackMaterial;
-    backdropCrackBase.isVisible = false;
-    backdropCrackBase.receiveShadows = false;
-
-    const backdropDentBase = BABYLON.MeshBuilder.CreateBox(
-      "backdropDentBase",
-      { width: 1.0, height: 1.0, depth: 0.15 },
-      this.scene
-    );
-    backdropDentBase.material = dentMaterial;
-    backdropDentBase.isVisible = false;
-    backdropDentBase.receiveShadows = true;
-
-    this.buildShaftStructure(panelMaterial, wallHeight, backdropWidth, backdropZ);
-
-    const gashCount = 34;
-    const gashSpacing = wallHeight / gashCount;
-    for (let i = 0; i < gashCount; i++) {
-      const scratchY = (i - gashCount / 2) * gashSpacing + wallHeight * 0.1;
-      const scratchX = Math.sin(i * 3.83) * backdropWidth * 0.43;
-      
-      // Vary damage type based on index
-      const damageType = i % 3;
-      let damageMesh;
-      
-      if (damageType === 0) {
-        // Deep gash
-        damageMesh = backdropGashBase.createInstance(`backdropGash_${i}`);
-        damageMesh.position.set(scratchX, scratchY, backdropZ - 0.31);
-        damageMesh.scaling.set(
-          0.06 + Math.abs(Math.sin(i * 1.41)) * 0.08,
-          0.75 + Math.abs(Math.cos(i * 2.37)) * 1.15,
-          0.14
-        );
-        damageMesh.rotation.z = Math.sin(i * 2.61) * 0.92;
-      } else if (damageType === 1) {
-        // Thin crack
-        damageMesh = backdropCrackBase.createInstance(`backdropCrack_${i}`);
-        damageMesh.position.set(
-          scratchX + Math.cos(i * 1.9) * backdropWidth * 0.12,
-          scratchY + Math.sin(i * 2.3) * 0.5,
-          backdropZ - 0.28
-        );
-        damageMesh.scaling.set(
-          0.02 + Math.abs(Math.sin(i * 2.8)) * 0.03,
-          1.2 + Math.abs(Math.cos(i * 1.7)) * 0.8,
-          0.08
-        );
-        damageMesh.rotation.z = Math.sin(i * 3.1) * 1.4 + Math.cos(i * 1.5) * 0.5;
-      } else {
-        // Hairline crack branch
-        damageMesh = backdropCrackBase.createInstance(`backdropDent_${i}`);
-        damageMesh.position.set(
-          scratchX - Math.sin(i * 2.1) * backdropWidth * 0.18,
-          scratchY + Math.cos(i * 1.8) * 0.4,
-          backdropZ - 0.26
-        );
-        damageMesh.scaling.set(
-          0.015 + Math.abs(Math.cos(i * 2.4)) * 0.02,
-          0.6 + Math.abs(Math.sin(i * 1.9)) * 0.7,
-          0.08
-        );
-        damageMesh.rotation.z = Math.cos(i * 2.7) * 0.6;
-      }
-
-      damageMesh.metadata = { type: "scrolling_backdrop_gash", index: i + 100, initialY: scratchY };
+      // Near lip: a steel edge where the wall meets the play plane.
+      const lip = BABYLON.MeshBuilder.CreateBox(`clingLip_${side}`, { width: 2.4, height: H, depth: 0.5 }, scene);
+      lip.position.set(side * (L.WALL_INNER_X + 1.1), this.baseY, L.WALL_FRONT_Z);
+      lip.material = steel;
+      lip.isPickable = false;
+      this.lock(lip, this.baseY);
+      this.disposables.push(lip);
     }
+    this.scrollTex(t01, L.CLING_TILE_U);
 
-    const panelCount = 20;
-    const panelSpacing = wallHeight / panelCount;
-    for (let i = 0; i < panelCount; i++) {
-      const panelY = (i - panelCount / 2) * panelSpacing + wallHeight * 0.1;
+    // ---- L1 back bays and the central opening --------------------------------
+    const bayW = L.WALL_INNER_X - L.OPENING_HALF_W + 0.2;
+    for (const side of [-1, 1] as const) {
+      const bay = BABYLON.MeshBuilder.CreatePlane(`backBay_${side}`, { width: bayW, height: H }, scene);
+      ArenaGeometry.worldUVs(bay, bayW, H, L.BACK_TILE_U, L.BACK_TILE_U, side > 0 ? 0.5 : 0.13);
+      bay.position.set(side * (L.OPENING_HALF_W + bayW / 2 - 0.1), this.baseY, L.BACK_Z);
+      bay.material = bays;
+      bay.receiveShadows = true;
+      bay.isPickable = false;
+      this.lock(bay, this.baseY);
+      this.disposables.push(bay);
 
-      const heightScale = 0.45 + Math.abs(Math.sin(i * 1.5)) * 0.45;
-      const panelHeight = panelSpacing * heightScale;
+      // Opening side faces (z 20 → 40), facing the centre.
+      const depth = L.FAR_Z - L.BACK_Z + 0.4;
+      const sideFace = BABYLON.MeshBuilder.CreatePlane(`openingSide_${side}`, { width: depth, height: H }, scene);
+      ArenaGeometry.worldUVs(sideFace, depth, H, L.BACK_TILE_U, L.BACK_TILE_U);
+      sideFace.rotation.y = side < 0 ? -Math.PI / 2 : Math.PI / 2;
+      sideFace.position.set(side * L.OPENING_HALF_W, this.baseY, (L.BACK_Z + L.FAR_Z) / 2);
+      sideFace.material = openingSide;
+      sideFace.isPickable = false;
+      this.lock(sideFace, this.baseY);
+      this.disposables.push(sideFace);
 
-      const widthScale = 0.8 + Math.abs(Math.cos(i * 2.1)) * 0.35;
-      const panelWidth = 0.1 * widthScale;
+      // Frame column on the opening edge.
+      const col = BABYLON.MeshBuilder.CreateBox(
+        `openingColumn_${side}`,
+        { width: 0.9, height: H, depth: 1.1, faceUV: ArenaGeometry.boxUV(0.9, H, 1.1, 4) },
+        scene
+      );
+      col.position.set(side * (L.OPENING_HALF_W + 0.25), this.baseY, L.BACK_Z - 0.45);
+      col.material = steel;
+      col.receiveShadows = true;
+      col.isPickable = false;
+      this.lock(col, this.baseY);
+      this.disposables.push(col);
 
-      const depthScale = 0.7 + Math.abs(Math.sin(i * 3.3)) * 0.45;
-      const panelDepth = 3.6 * depthScale;
-
-      const lp = panelBase.createInstance(`leftPanel_${i}`);
-      lp.position.set(-wallX + wallThickness / 2 - 0.02, panelY, 0);
-      lp.scaling.set(panelWidth, panelHeight, panelDepth);
-
-      lp.metadata = { type: "scrolling_panel", index: i, initialY: panelY };
-
-      const rp = panelBase.createInstance(`rightPanel_${i}`);
-      rp.position.set(wallX - wallThickness / 2 + 0.02, panelY, 0);
-      rp.scaling.set(panelWidth, panelHeight, panelDepth);
-
-      rp.metadata = { type: "scrolling_panel", index: i, initialY: panelY };
-    }
-
-    const ribCount = 10;
-    const ribSpacing = wallHeight / ribCount;
-    for (let i = 0; i < ribCount; i++) {
-      const ribY = (i - ribCount / 2) * ribSpacing + wallHeight * 0.1;
-
-      const ribHeight = 0.18 + Math.abs(Math.sin(i * 1.9)) * 0.22;
-      const ribDepth = 4.15;
-
-      const leftRib = ribBase.createInstance(`leftRib_${i}`);
-      leftRib.position.set(-wallX + wallThickness / 2, ribY, 0);
-      leftRib.scaling.set(1.0, ribHeight, ribDepth);
-
-      leftRib.metadata = { type: "scrolling_rib", index: i, initialY: ribY };
-
-      const rightRib = ribBase.createInstance(`rightRib_${i}`);
-      rightRib.position.set(wallX - wallThickness / 2, ribY, 0);
-      rightRib.scaling.set(1.0, ribHeight, ribDepth);
-
-      rightRib.metadata = { type: "scrolling_rib", index: i, initialY: ribY };
-    }
-
-    const tickMat = new BABYLON.PBRMaterial("tickMat", this.scene);
-    tickMat.albedoColor = new BABYLON.Color3(0.027, 0.431, 0.749);
-    tickMat.metallic = 0.3;
-    tickMat.roughness = 0.4;
-    tickMat.emissiveColor = new BABYLON.Color3(0.0, 0.35, 0.65);
-    tickMat.emissiveIntensity = 0.5;
-
-    const tickBase = BABYLON.MeshBuilder.CreateBox(
-      "tickBase",
-      { width: 0.2, height: 0.08, depth: 2.1 },
-      this.scene
-    );
-    tickBase.material = tickMat;
-    tickBase.isVisible = false;
-
-    const tickCount = 70;
-    const tickSpacing = 2.0;
-    const initialYOffset = -56.0;
-    const tickX = ARENA_CONFIG.HORIZONTAL.TICK_GEOMETRY_X;
-
-    for (let i = 0; i < tickCount; i++) {
-      const initialY = i * tickSpacing + initialYOffset;
-
-      const leftTick = tickBase.createInstance(`leftTick_${i}`);
-      leftTick.position.set(-tickX, initialY, 0);
-      leftTick.metadata = { type: "scrolling_tick", index: i, initialY: initialY };
-
-      const rightTick = tickBase.createInstance(`rightTick_${i}`);
-      rightTick.position.set(tickX, initialY, 0);
-      rightTick.metadata = { type: "scrolling_tick", index: i, initialY: initialY };
-    }
-  }
-
-  /**
-   * The machinery of the shaft: steel girders spanning the back wall with
-   * caution lamps, guide rails with brackets near each wall, and hanging
-   * cable runs. Repeating pieces are instances tagged for ParallaxScrollSystem.
-   */
-  private buildShaftStructure(
-    panelMaterial: BABYLON.PBRMaterial,
-    wallHeight: number,
-    backdropWidth: number,
-    backdropZ: number
-  ): void {
-    const scene = this.scene;
-    const steel = new BABYLON.PBRMaterial("shaftSteelMat", scene);
-    steel.albedoColor = new BABYLON.Color3(0.07, 0.075, 0.09);
-    steel.metallic = 0.75;
-    steel.roughness = 0.58;
-    steel.albedoTexture = panelMaterial.albedoTexture;
-    steel.bumpTexture = panelMaterial.bumpTexture;
-    if (steel.bumpTexture) steel.bumpTexture.level = 0.6;
-
-    const darkSteel = new BABYLON.PBRMaterial("shaftDarkSteelMat", scene);
-    darkSteel.albedoColor = new BABYLON.Color3(0.03, 0.032, 0.04);
-    darkSteel.metallic = 0.7;
-    darkSteel.roughness = 0.55;
-
-    const rubber = new BABYLON.PBRMaterial("shaftCableMat", scene);
-    rubber.albedoColor = new BABYLON.Color3(0.012, 0.012, 0.015);
-    rubber.metallic = 0.0;
-    rubber.roughness = 0.62;
-
-    const lampMat = new BABYLON.PBRMaterial("shaftLampMat", scene);
-    lampMat.albedoColor = new BABYLON.Color3(0.1, 0.04, 0.0);
-    lampMat.emissiveColor = new BABYLON.Color3(2.6, 0.95, 0.12);
-    lampMat.metallic = 0;
-    lampMat.roughness = 0.3;
-
-    const lampHaloMat = new BABYLON.StandardMaterial("shaftLampHaloMat", scene);
-    lampHaloMat.disableLighting = true;
-    lampHaloMat.emissiveColor = new BABYLON.Color3(1.0, 0.42, 0.06);
-    lampHaloMat.alpha = 0.22;
-    lampHaloMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
-    lampHaloMat.disableDepthWrite = true;
-    lampHaloMat.opacityTexture = makeRadialTexture(scene);
-
-    const span = backdropWidth * 0.98;
-    const girderZ = backdropZ - 0.55;
-
-    // I-beam: web + two flanges, merged into one mesh so each girder is one draw.
-    const web = BABYLON.MeshBuilder.CreateBox("g_web", { width: span, height: 0.9, depth: 0.12 }, scene);
-    const flangeTop = BABYLON.MeshBuilder.CreateBox("g_ft", { width: span, height: 0.1, depth: 0.7 }, scene);
-    flangeTop.position.y = 0.45;
-    const flangeBottom = flangeTop.clone("g_fb");
-    flangeBottom.position.y = -0.45;
-    const girderBase = BABYLON.Mesh.MergeMeshes([web, flangeTop, flangeBottom], true, true)!;
-    girderBase.name = "girderBase";
-    girderBase.material = steel;
-    girderBase.receiveShadows = true;
-    girderBase.isVisible = false;
-
-    const lampBase = BABYLON.MeshBuilder.CreateBox("lampBase", { width: 0.42, height: 0.22, depth: 0.22 }, scene);
-    lampBase.material = lampMat;
-    lampBase.isVisible = false;
-
-    const haloBase = BABYLON.MeshBuilder.CreatePlane("lampHaloBase", { size: 2.6 }, scene);
-    haloBase.material = lampHaloMat;
-    haloBase.isVisible = false;
-    haloBase.isPickable = false;
-
-    const boltBase = BABYLON.MeshBuilder.CreateCylinder(
-      "boltBase",
-      { height: 0.08, diameter: 0.16, tessellation: 8 },
-      scene
-    );
-    boltBase.rotation.x = Math.PI / 2;
-    boltBase.bakeCurrentTransformIntoVertices();
-    boltBase.material = darkSteel;
-    boltBase.isVisible = false;
-
-    const girderCount = 9;
-    const spacing = wallHeight / girderCount;
-    for (let i = 0; i < girderCount; i++) {
-      const y = (i - girderCount / 2) * spacing + wallHeight * 0.1 + 3.3;
-      const g = girderBase.createInstance(`girder_${i}`);
-      g.position.set(0, y, girderZ);
-      g.metadata = { type: "scrolling_girder", index: i, initialY: y };
-
-      // Bolt rows along the web.
-      for (let b = -6; b <= 6; b++) {
-        if (b === 0) continue;
-        const bolt = boltBase.createInstance(`girder_bolt_${i}_${b}`);
-        bolt.position.set(b * (span / 14), y, girderZ - 0.1);
-        bolt.metadata = { type: "scrolling_girder_bolt", index: i, initialY: y };
-      }
-
-      // Caution lamps under alternating ends of each girder.
-      const side = i % 2 === 0 ? -1 : 1;
-      const lx = side * span * (0.28 + 0.12 * Math.abs(Math.sin(i * 1.7)));
-      const lamp = lampBase.createInstance(`girder_lamp_${i}`);
-      lamp.position.set(lx, y - 0.62, girderZ - 0.2);
-      lamp.metadata = { type: "scrolling_lamp", index: i, initialY: y - 0.62 };
-      const halo = haloBase.createInstance(`girder_lamp_halo_${i}`);
-      halo.position.set(lx, y - 0.7, girderZ - 0.45);
-      halo.metadata = { type: "scrolling_lamp_halo", index: i, initialY: y - 0.7 };
-    }
-
-    // Guide rails: continuous T-section steel near each wall, with brackets that scroll.
-    const railX = ARENA_CONFIG.HORIZONTAL.PLAY_AREA_HALF_WIDTH - 1.35;
-    for (const sx of [-1, 1]) {
+      // Vertical guide rail on the bay.
+      const railX = side * (L.OPENING_HALF_W + bayW * 0.42);
       const rail = BABYLON.MeshBuilder.CreateBox(
-        `guideRail_${sx}`,
-        { width: 0.22, height: wallHeight, depth: 0.5 },
+        `guideRail_${side}`,
+        { width: 0.32, height: H, depth: 0.45, faceUV: ArenaGeometry.boxUV(0.32, H, 0.45, 4) },
         scene
       );
-      rail.position.set(sx * railX, wallHeight * 0.1, backdropZ - 0.45);
+      rail.position.set(railX, this.baseY, L.BACK_Z - 0.3);
       rail.material = steel;
-      rail.receiveShadows = true;
-      rail.metadata = { type: "camera_locked", initialY: wallHeight * 0.1 };
-      const railFace = BABYLON.MeshBuilder.CreateBox(
-        `guideRailFace_${sx}`,
-        { width: 0.6, height: wallHeight, depth: 0.08 },
-        scene
-      );
-      railFace.position.set(sx * railX, wallHeight * 0.1, backdropZ - 0.72);
-      railFace.material = darkSteel;
-      railFace.metadata = { type: "camera_locked", initialY: wallHeight * 0.1 };
+      rail.isPickable = false;
+      this.lock(rail, this.baseY);
+      this.disposables.push(rail);
     }
-    const bracketBase = BABYLON.MeshBuilder.CreateBox("bracketBase", { width: 1.1, height: 0.35, depth: 0.55 }, scene);
-    bracketBase.material = darkSteel;
+    this.scrollTex(t02, L.BACK_TILE_U);
+
+    // ---- L0 far matte through the opening -------------------------------------
+    const farW = 2 * L.OPENING_HALF_W * ((L.FAR_Z + 38) / (L.BACK_Z + 38)) + 6;
+    const far = BABYLON.MeshBuilder.CreatePlane("farMatte", { width: farW, height: H * 1.2 }, scene);
+    const farMat = new BABYLON.StandardMaterial("farMatteMat", scene);
+    farMat.disableLighting = true;
+    farMat.specularColor = BABYLON.Color3.Black();
+    farMat.diffuseColor = BABYLON.Color3.Black();
+    if (t13) {
+      farMat.emissiveTexture = t13.texture as BABYLON.Texture;
+      const gain = 1 / Math.max(0.05, t13.meanLinearLuma);
+      palLinearScaled("FAR_WALL", gain * 1.6, farMat.emissiveColor);
+      ArenaGeometry.worldUVs(far, farW, H * 1.2, farW, farW * 2);
+      this.scrollTex(t13, farW * 2, L.FAR_PARALLAX);
+    } else {
+      palLinearScaled("FAR_WALL", 1.6, farMat.emissiveColor);
+    }
+    far.material = farMat;
+    far.position.set(0, this.baseY, L.FAR_Z);
+    far.isPickable = false;
+    this.lock(far, this.baseY);
+    this.disposables.push(far, farMat);
+
+    // ---- set dressing that scrolls ----------------------------------------------
+    const range = CANONICAL_UNITS.SCROLL_MAPPING.TOTAL_RANGE;
+    const bottom = CANONICAL_UNITS.SCROLL_MAPPING.BOTTOM_BOUNDARY;
+    const rng = new SeededRng().fork("world.shaft");
+
+    // Bay girders: I-beams across each bay only (the central lane stays clean, R6).
+    const girderLen = bayW + 0.3;
+    const web = BABYLON.MeshBuilder.CreateBox("g_web", { width: girderLen, height: 0.8, depth: 0.14, faceUV: ArenaGeometry.boxUV(girderLen, 0.8, 0.14, 4) }, scene);
+    const ft = BABYLON.MeshBuilder.CreateBox("g_ft", { width: girderLen, height: 0.1, depth: 0.7, faceUV: ArenaGeometry.boxUV(girderLen, 0.1, 0.7, 4) }, scene);
+    ft.position.y = 0.4;
+    const fb = ft.clone("g_fb");
+    fb.position.y = -0.4;
+    const girderBase = BABYLON.Mesh.MergeMeshes([web, ft, fb], true, true)!;
+    girderBase.name = "bayGirderBase";
+    girderBase.material = steel;
+    girderBase.isVisible = false;
+    girderBase.receiveShadows = true;
+    this.disposables.push(girderBase);
+    const bracketBase = BABYLON.MeshBuilder.CreateBox("bayBracketBase", { width: 0.7, height: 0.5, depth: 0.5 }, scene);
+    bracketBase.material = primer;
     bracketBase.isVisible = false;
-    const bracketCount = 28;
-    for (let i = 0; i < bracketCount; i++) {
-      const y = (i - bracketCount / 2) * (wallHeight / bracketCount) + wallHeight * 0.1;
-      for (const sx of [-1, 1]) {
-        const br = bracketBase.createInstance(`railBracket_${i}_${sx}`);
-        br.position.set(sx * railX, y, backdropZ - 0.5);
-        br.metadata = { type: "scrolling_bracket", index: i, initialY: y };
+    this.disposables.push(bracketBase);
+    const girders = Math.round(range / L.GIRDER_EVERY);
+    for (let i = 0; i < girders; i++) {
+      const y = bottom + (i + 0.3) * (range / girders);
+      for (const side of [-1, 1] as const) {
+        const g = girderBase.createInstance(`bayGirder_${i}_${side}`);
+        g.position.set(side * (L.OPENING_HALF_W + girderLen / 2 - 0.1), y + (side > 0 ? 3.5 : 0), L.BACK_Z - 0.55);
+        this.registry.scrolling.push({ node: g, initialY: g.position.y, parallax: 1, range, bottom, cycle: 0 });
+        const b = bracketBase.createInstance(`bayBracket_${i}_${side}`);
+        b.position.set(side * (L.WALL_INNER_X - 0.4), g.position.y - 0.55, L.BACK_Z - 0.5);
+        this.registry.scrolling.push({ node: b, initialY: b.position.y, parallax: 1, range, bottom, cycle: 0 });
       }
     }
 
-    // Cable runs: a bundle on the left, a single heavy cable on the right.
+    // Rail brackets (PRIMER) every few metres.
+    const rb = BABYLON.MeshBuilder.CreateBox("railBracketBase", { width: 0.9, height: 0.22, depth: 0.5 }, scene);
+    rb.material = primer;
+    rb.isVisible = false;
+    this.disposables.push(rb);
+    const rbCount = Math.round(range / L.BRACKET_EVERY);
+    for (let i = 0; i < rbCount; i++) {
+      const y = bottom + i * L.BRACKET_EVERY;
+      for (const side of [-1, 1] as const) {
+        const inst = rb.createInstance(`railBracket_${i}_${side}`);
+        inst.position.set(side * (L.OPENING_HALF_W + bayW * 0.42), y + (side > 0 ? 2.1 : 0), L.BACK_Z - 0.35);
+        this.registry.scrolling.push({ node: inst, initialY: inst.position.y, parallax: 1, range, bottom, cycle: 0 });
+      }
+    }
+
+    // Cable runs on the left bay (a bundle) and one heavy cable on the right.
     const cables = [
-      { x: -9.6, d: 0.16 },
-      { x: -9.15, d: 0.11 },
-      { x: -8.8, d: 0.13 },
-      { x: 10.4, d: 0.22 }
+      { x: -13.3, d: 0.16 },
+      { x: -12.95, d: 0.11 },
+      { x: -12.65, d: 0.13 },
+      { x: 13.1, d: 0.22 },
     ];
     cables.forEach((c, i) => {
-      const cable = BABYLON.MeshBuilder.CreateCylinder(
-        `shaftCable_${i}`,
-        { height: wallHeight, diameter: c.d, tessellation: 10 },
-        scene
-      );
-      cable.position.set(c.x, wallHeight * 0.1, backdropZ - 0.35 - i * 0.04);
-      cable.material = rubber;
-      cable.receiveShadows = true;
-      cable.metadata = { type: "camera_locked", initialY: wallHeight * 0.1 };
+      const cyl = BABYLON.MeshBuilder.CreateCylinder(`shaftCable_${i}`, { height: H, diameter: c.d, tessellation: 10 }, scene);
+      cyl.position.set(c.x, this.baseY, L.BACK_Z - 0.4 - i * 0.05);
+      cyl.material = cable;
+      cyl.isPickable = false;
+      this.lock(cyl, this.baseY);
+      this.disposables.push(cyl);
     });
-    const clampBase = BABYLON.MeshBuilder.CreateBox("cableClampBase", { width: 1.3, height: 0.18, depth: 0.3 }, scene);
-    clampBase.material = darkSteel;
-    clampBase.isVisible = false;
-    for (let i = 0; i < 18; i++) {
-      const y = (i - 9) * (wallHeight / 18) + wallHeight * 0.1 + 1.7;
-      const clamp = clampBase.createInstance(`cableClamp_${i}`);
-      clamp.position.set(-9.2, y, backdropZ - 0.38);
-      clamp.metadata = { type: "scrolling_clamp", index: i, initialY: y };
+
+    // L0 silhouettes: deep cross-beams in the far shaft, fogged (parallax 0.5).
+    const farBeam = BABYLON.MeshBuilder.CreateBox("farBeamBase", { width: farW * 0.8, height: 0.9, depth: 0.6 }, scene);
+    farBeam.material = farSteel;
+    farBeam.isVisible = false;
+    this.disposables.push(farBeam);
+    for (let i = 0; i < 5; i++) {
+      const inst = farBeam.createInstance(`farBeam_${i}`);
+      const y = bottom + (i + rng.range(0.2, 0.8)) * (range / 5);
+      inst.position.set(rng.jitter(2), y, L.FAR_Z - 4);
+      inst.rotation.z = rng.jitter(0.12);
+      this.registry.scrolling.push({ node: inst, initialY: y, parallax: L.FAR_PARALLAX, range, bottom, cycle: 0 });
+    }
+
+    // ---- sodium lamps (D17: emissive glass + fake pools + halo sprite) --------
+    this.buildLamps(steel, primer, range, bottom);
+
+    // ---- grime decals (|x| > 8 only) ---------------------------------------------
+    if (t05) this.buildGrime(t05, range, bottom, rng.fork("grime"));
+
+    // ---- stencils and foreground ------------------------------------------------
+    this.stencils = new StencilNumerals(scene, this.registry, t05w, this.grade);
+    this.stencils.build();
+    this.foreground = new ForegroundCards(scene, this.registry, t16);
+    this.foreground.build();
+
+    this.registry.built = true;
+  }
+
+  /** Box faceUV in world units (u along the long axis), tile `t`. */
+  private static boxUV(w: number, h: number, d: number, t: number): BABYLON.Vector4[] {
+    const f = (a: number, b: number): BABYLON.Vector4 => new BABYLON.Vector4(0, 0, a / t, b / t);
+    // Babylon box face order: back, front, right, left, top, bottom.
+    return [f(w, h), f(w, h), f(d, h), f(d, h), f(w, d), f(w, d)];
+  }
+
+  private radialTexture(name: string): BABYLON.DynamicTexture {
+    const s = 128;
+    const tex = new BABYLON.DynamicTexture(name, s, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+    g.addColorStop(0, palCss("PEARL_RIM", 1));
+    g.addColorStop(0.3, palCss("PEARL_RIM", 0.55));
+    g.addColorStop(0.7, palCss("PEARL_RIM", 0.12));
+    g.addColorStop(1, palCss("PEARL_RIM", 0));
+    ctx.clearRect(0, 0, s, s);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+    tex.update();
+    tex.hasAlpha = true;
+    tex.wrapU = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    this.disposables.push(tex);
+    return tex;
+  }
+
+  private additive(name: string, token: PaletteToken, tex: BABYLON.Texture, alpha: number): BABYLON.StandardMaterial {
+    const mat = new BABYLON.StandardMaterial(name, this.scene);
+    mat.disableLighting = true;
+    mat.diffuseColor = BABYLON.Color3.Black();
+    mat.specularColor = BABYLON.Color3.Black();
+    palLinear(token, mat.emissiveColor);
+    mat.opacityTexture = tex;
+    mat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+    mat.alpha = alpha;
+    mat.disableDepthWrite = true;
+    mat.fogEnabled = false;
+    mat.backFaceCulling = false;
+    this.disposables.push(mat);
+    return mat;
+  }
+
+  private buildLamps(steel: BABYLON.PBRMaterial, primer: BABYLON.PBRMaterial, range: number, bottom: number): void {
+    const scene = this.scene;
+    const L = SHAFT_LAYOUT;
+    const radial = this.radialTexture("lampRadialTex");
+    const count = Math.round(range / SODIUM_LAMPS.SPACING);
+
+    const plateBase = BABYLON.MeshBuilder.CreateBox("lampPlateBase", { width: 0.16, height: 1.1, depth: 0.8 }, scene);
+    plateBase.material = primer;
+    plateBase.isVisible = false;
+    const cageBase = BABYLON.MeshBuilder.CreateBox("lampCageBase", { width: 0.06, height: 0.08, depth: 0.62 }, scene);
+    cageBase.material = steel;
+    cageBase.isVisible = false;
+    const barBase = BABYLON.MeshBuilder.CreateBox("lampBarBase", { width: 0.05, height: 0.72, depth: 0.05 }, scene);
+    barBase.material = steel;
+    barBase.isVisible = false;
+    this.disposables.push(plateBase, cageBase, barBase);
+
+    for (let i = 0; i < count; i++) {
+      const side: LampSide = i % 2 === 0 ? -1 : 1;
+      const y = bottom + (i + 0.5) * SODIUM_LAMPS.SPACING;
+      const root = new BABYLON.TransformNode(`lamp_${i}`, scene);
+      root.position.set(side * L.WALL_INNER_X, y, SODIUM_LAMPS.Z);
+      this.disposables.push(root);
+
+      const plate = plateBase.createInstance(`lampPlate_${i}`);
+      plate.parent = root;
+      plate.position.set(-side * 0.08, 0, 0);
+
+      const glassMat = new BABYLON.StandardMaterial(`lampGlassMat_${i}`, scene);
+      glassMat.disableLighting = true;
+      glassMat.diffuseColor = BABYLON.Color3.Black();
+      glassMat.specularColor = BABYLON.Color3.Black();
+      palLinearScaled("SODIUM_GLASS", SODIUM_LAMPS.GLASS_EMISSIVE, glassMat.emissiveColor);
+      this.disposables.push(glassMat);
+      const glass = BABYLON.MeshBuilder.CreateCapsule(`lampGlass_${i}`, { radius: 0.17, height: 0.62, tessellation: 10, subdivisions: 1 }, scene);
+      glass.parent = root;
+      glass.position.set(-side * 0.38, 0, 0);
+      glass.material = glassMat;
+      glass.isPickable = false;
+      markGlow(glass, SODIUM_LAMPS.GLASS_GLOW);
+      this.disposables.push(glass);
+
+      // Cage: two rings and three bars around the glass.
+      for (const dy of [-0.34, 0.34]) {
+        const ring = cageBase.createInstance(`lampCage_${i}_${dy}`);
+        ring.parent = root;
+        ring.position.set(-side * 0.38, dy, 0);
+        ring.rotation.y = Math.PI / 2;
+      }
+      for (const dz of [-0.22, 0, 0.22]) {
+        const bar = barBase.createInstance(`lampBar_${i}_${dz}`);
+        bar.parent = root;
+        bar.position.set(-side * (0.38 + (dz === 0 ? 0.22 : 0.14)), 0, dz);
+      }
+
+      // Fake pool on the wall (D17: not a light). Facing inward, just off the wall.
+      const poolMat = this.additive(`lampPoolMat_${i}`, "SODIUM_HAZE", radial, SODIUM_LAMPS.POOL_ALPHA);
+      const pool = BABYLON.MeshBuilder.CreatePlane(`lampPool_${i}`, { size: SODIUM_LAMPS.POOL_RADIUS * 2 }, scene);
+      pool.parent = root;
+      pool.rotation.y = side < 0 ? -Math.PI / 2 : Math.PI / 2;
+      pool.position.set(-side * 0.03, -0.5, 0);
+      pool.scaling.set(1.6, 1.15, 1);
+      pool.material = poolMat;
+      pool.isPickable = false;
+      this.disposables.push(pool);
+
+      // Halo sprite around the glass, facing the camera.
+      const haloMat = this.additive(`lampHaloMat_${i}`, "SODIUM_LIGHT", radial, SODIUM_LAMPS.HALO_ALPHA);
+      const halo = BABYLON.MeshBuilder.CreatePlane(`lampHalo_${i}`, { size: SODIUM_LAMPS.HALO_SIZE }, scene);
+      halo.parent = root;
+      halo.position.set(-side * 0.42, 0, -0.3);
+      halo.material = haloMat;
+      halo.isPickable = false;
+      this.disposables.push(halo);
+      this.registry.additive.push(pool, halo);
+
+      const item = { node: root, initialY: y, parallax: 1, range, bottom, cycle: 0 };
+      this.registry.scrolling.push(item);
+      const rig: LampRig = {
+        index: i,
+        side,
+        item,
+        glass: glassMat,
+        pool: poolMat,
+        halo: haloMat,
+        glassMesh: glass,
+        level: 1,
+        target: 1,
+        delay: 0,
+        lit: true,
+      };
+      this.registry.lamps.push(rig);
     }
   }
-}
 
-function tileTextures(
-  textures: { albedo: BABYLON.Texture; normal: BABYLON.Texture; orm: BABYLON.Texture },
-  uScale: number,
-  vScale: number
-): void {
-  for (const t of [textures.albedo, textures.normal, textures.orm]) {
-    t.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
-    t.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
-    t.uScale = uScale;
-    t.vScale = vScale;
+  private buildGrime(atlas: TextureHandle, range: number, bottom: number, rng: SeededRng): void {
+    const scene = this.scene;
+    const L = SHAFT_LAYOUT;
+    const tex = atlas.texture as BABYLON.Texture;
+    tex.getAlphaFromRGB = true;
+    tex.wrapU = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    const mat = new BABYLON.StandardMaterial("grimeMat", scene);
+    mat.disableLighting = true;
+    mat.diffuseColor = BABYLON.Color3.Black();
+    mat.specularColor = BABYLON.Color3.Black();
+    palLinearScaled("PRIMER", 0.12, mat.emissiveColor);
+    mat.opacityTexture = tex;
+    mat.alpha = GRIME_DECALS.OPACITY;
+    mat.disableDepthWrite = true;
+    mat.backFaceCulling = false;
+    this.disposables.push(mat);
+    // 12 grime cells (rows 0–2); row 3 is wear (06 B1).
+    const bases: BABYLON.Mesh[] = [];
+    for (let cell = 0; cell < 12; cell++) {
+      const m = BABYLON.MeshBuilder.CreatePlane(`grimeBase_${cell}`, { width: 2.6, height: 2.6 }, scene);
+      const col = cell % 4;
+      const row = Math.floor(cell / 4);
+      const u0 = col / 4;
+      const u1 = (col + 1) / 4;
+      const v1 = 1 - row / 4;
+      const v0 = 1 - (row + 1) / 4;
+      m.setVerticesData(BABYLON.VertexBuffer.UVKind, [u0, v0, u1, v0, u1, v1, u0, v1]);
+      m.material = mat;
+      m.isVisible = false;
+      m.isPickable = false;
+      bases.push(m);
+      this.disposables.push(m);
+    }
+    const count = 16;
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const cell = rng.int(0, 11);
+      const inst = bases[cell].createInstance(`grime_${i}`);
+      const x = side * rng.range(Math.max(GRIME_DECALS.MIN_ABS_X + 1.4, L.OPENING_HALF_W + 1.5), L.WALL_INNER_X - 1.4);
+      const y = bottom + (i + rng.range(0.1, 0.9)) * (range / count);
+      const s = rng.range(0.9, 1.8);
+      inst.position.set(x, y, L.BACK_Z - 0.08);
+      inst.scaling.set(s * (rng.chance(0.5) ? -1 : 1), s * rng.range(1, 1.6), 1);
+      this.registry.scrolling.push({ node: inst, initialY: y, parallax: 1, range, bottom, cycle: 0 });
+    }
   }
-}
 
-function makeRadialTexture(scene: BABYLON.Scene): BABYLON.DynamicTexture {
-  const s = 64;
-  const tex = new BABYLON.DynamicTexture("radialFalloffTex", s, scene, true);
-  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
-  const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-  g.addColorStop(0, "rgba(255,255,255,1)");
-  g.addColorStop(0.25, "rgba(255,255,255,0.5)");
-  g.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, s, s);
-  tex.update();
-  tex.hasAlpha = true;
-  tex.getAlphaFromRGB = false;
-  return tex;
+  public dispose(): void {
+    this.stencils?.dispose();
+    this.foreground?.dispose();
+    for (const d of this.disposables) d.dispose();
+    this.disposables.length = 0;
+  }
 }

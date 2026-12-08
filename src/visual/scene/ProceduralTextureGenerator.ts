@@ -37,19 +37,39 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
     normal: BABYLON.DynamicTexture;
     orm: BABYLON.DynamicTexture;
   }> {
-    const cached = ProceduralTextureGenerator.textureCache.get(name);
+    // Keyed by name + config (02 §14.1.6): the same name with another config
+    // no longer silently returns the first caller's maps.
+    const key = ProceduralTextureGenerator.cacheKey(name, config);
+    const cached = ProceduralTextureGenerator.textureCache.get(key);
     if (cached) {
       if (onProgress) onProgress(1.0);
       return cached;
     }
 
-    let pending = ProceduralTextureGenerator.promiseCache.get(name);
+    let pending = ProceduralTextureGenerator.promiseCache.get(key);
     if (!pending) {
-      pending = this.executeGeneration(name, scene, config, onProgress);
-      ProceduralTextureGenerator.promiseCache.set(name, pending);
+      pending = this.executeGeneration(key, scene, config, onProgress);
+      ProceduralTextureGenerator.promiseCache.set(key, pending);
     }
 
     return pending;
+  }
+
+  private static cacheKey(name: string, c: ProceduralTextureConfig): string {
+    return [
+      name,
+      c.resolution,
+      c.noiseScale,
+      c.bumpStrength,
+      c.roughnessMin,
+      c.roughnessMax,
+      c.metallic,
+      c.ridgeStrength ?? "",
+      c.ridgeScale ?? "",
+      c.ridgeDirectionX ?? "",
+      c.ridgeDirectionY ?? "",
+      c.colorVariation ?? ""
+    ].join("|");
   }
 
   private executeGeneration(
@@ -86,8 +106,9 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
           c.putImageData(img, 0, 0);
           tex.update();
         };
+        // Neutral detail (02 D19): the material's albedoColor carries the colour.
         const tint = 0.93 * 255;
-        fill(albedoTex, config.baseColor.r * tint, config.baseColor.g * tint, config.baseColor.b * tint);
+        fill(albedoTex, tint, tint, tint);
         fill(normalTex, 128, 128, 255);
         fill(
           ormTex,
@@ -160,11 +181,6 @@ export class ProceduralTextureGenerator implements IProceduralTextureGenerator {
         noiseScale: config.noiseScale,
         spaceScale: 1.0,
         bumpStrength: config.bumpStrength,
-        baseColor: {
-          r: config.baseColor.r,
-          g: config.baseColor.g,
-          b: config.baseColor.b
-        },
         roughnessMin: config.roughnessMin,
         roughnessMax: config.roughnessMax,
         metallic: config.metallic,
