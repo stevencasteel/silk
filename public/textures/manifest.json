@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "files": {
+    "t06-weaver-carapace": {
+      "kind": "albedo",
+      "meanLinearLuma": 0.0251,
+      "sizes": {
+        "512": {
+          "file": "t06-weaver-carapace-512.webp",
+          "w": 512,
+          "h": 512,
+          "bytes": 25082
+        },
+        "2k": {
+          "file": "t06-weaver-carapace-2k.webp",
+          "w": 2048,
+          "h": 2048,
+          "bytes": 205476
+        },
+        "1k": {
+          "file": "t06-weaver-carapace-1k.webp",
+          "w": 1024,
+          "h": 1024,
+          "bytes": 68446
+        }
+      }
+    },
+    "t06m-weaver-cracks": {
+      "kind": "mask",
+      "meanLinearLuma": 0.038,
+      "sizes": {
+        "512": {
+          "file": "t06m-weaver-cracks-512.webp",
+          "w": 512,
+          "h": 512,
+          "bytes": 8730
+        },
+        "2k": {
+          "file": "t06m-weaver-cracks-2k.webp",
+          "w": 2048,
+          "h": 2048,
+          "bytes": 44824
+        },
+        "1k": {
+          "file": "t06m-weaver-cracks-1k.webp",
+          "w": 1024,
+          "h": 1024,
+          "bytes": 20588
+        }
+      }
+    },
+    "t01-cling-concrete": {
+      "kind": "albedo",
+      "meanLinearLuma": 0.1341,
+      "sizes": {
+        "512": {
+          "file": "t01-cling-concrete-512.webp",
+          "w": 512,
+          "h": 512,
+          "bytes": 31016
+        },
+        "2k": {
+          "file": "t01-cling-concrete-2k.webp",
+          "w": 2048,
+          "h": 2048,
+          "bytes": 429676
+        },
+        "1k": {
+          "file": "t01-cling-concrete-1k.webp",
+          "w": 1024,
+          "h": 1024,
+          "bytes": 111344
+        }
+      }
+    }
+  }
+}
