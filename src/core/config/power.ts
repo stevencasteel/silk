@@ -16,6 +16,10 @@ import type { PowerVisual, RingGlyph } from "../../contracts/Readouts";
 export interface PowerVisualRow {
   /** Tether core / cocoon inner token. */
   coreToken: PaletteToken;
+  /**
+   * Band core intensity. DRAW: the value reached at charge01 = 1; the band
+   * ramps from SWING's value, so READY entry is a visible step (TD2 0.6 → 3.0).
+   */
   coreEmissive: number;
   /** Cocoon fresnel rim token. */
   rimToken: PaletteToken;
@@ -38,7 +42,7 @@ export interface PowerVisualRow {
 export const POWER_VISUALS: Readonly<Record<PowerVisual, PowerVisualRow>> = {
   SWING:    { coreToken: "THREAD", coreEmissive: 0.6, rimToken: "PEARL_RIM", rimI: 1.5,
               radius: [0.14, 0.14], scrollUps: 0.5, tetherLight: 4, ringGlyph: "NONE" },
-  DRAW:     { coreToken: "PEARL", coreEmissive: 1.2, rimToken: "PEARL_RIM", rimI: 1.5,
+  DRAW:     { coreToken: "PEARL", coreEmissive: 1.6, rimToken: "PEARL_RIM", rimI: 1.5,
               radius: [0.14, 0.09], scrollUps: 1.0, tetherLight: 8, ringGlyph: "ARC_NOTCH" },
   READY:    { coreToken: "CYAN", coreEmissive: 2.0, rimToken: "CYAN", rimMix: 0.5, rimI: 1.8,
               radius: [0.09, 0.09], scrollUps: 1.5, tetherLight: 14, ringGlyph: "CLOSED_CHEVRON", ringPulseHz: 1 },

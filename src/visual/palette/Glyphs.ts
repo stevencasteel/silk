@@ -1,6 +1,7 @@
 /**
  * Game-semantic glyph names and SVG paths (02 §11.6, 04 §4.4, 06 B8).
- * Owner: WP7 (WP0 ships placeholder geometry so the HUD renders something).
+ * Owner: WP7. Final geometry: every glyph is built from simple, symmetric
+ * primitives so it stays pixel-exact at any size in 3D and in the HUD.
  *
  * Contract (frozen): viewBox `0 0 256 256`, one path per glyph, white on
  * transparent, rendered with `fill-rule="evenodd"`. The same strings feed the
@@ -76,16 +77,6 @@ function ring(r0: number, r1: number): string {
   return circle(C, C, r1) + circle(C, C, r0, true);
 }
 
-function star(n: number, rOuter: number, rInner: number, rot = -Math.PI / 2, cx = C, cy = C): string {
-  const pts: [number, number][] = [];
-  for (let i = 0; i < n * 2; i++) {
-    const r = i % 2 === 0 ? rOuter : rInner;
-    const a = rot + (i * Math.PI) / n;
-    pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
-  }
-  return poly(pts);
-}
-
 function arcBand(r0: number, r1: number, a0: number, a1: number): string {
   const p = (r: number, a: number) => `${f(C + Math.cos(a) * r)} ${f(C + Math.sin(a) * r)}`;
   const large = a1 - a0 > Math.PI ? 1 : 0;
@@ -143,7 +134,47 @@ function pips(n: number): string {
 }
 
 function hourglass(): string {
-  return poly([[64, 32], [192, 32], [140, C], [192, 224], [64, 224], [116, C]]);
+  // Two triangles meeting tip to tip with a hairline waist (black-widow mark).
+  return poly([[60, 36], [196, 36], [C + 7, C - 4], [C - 7, C - 4]]) + poly([[C - 7, C + 4], [C + 7, C + 4], [196, 220], [60, 220]]);
+}
+
+function silkStar(rOuter: number, pinch: number): string {
+  // Four-point silk star with concave (quadratic) flanks: reads as spun, not cut.
+  const t = (a: number, r: number) => `${f(C + Math.cos(a) * r)} ${f(C + Math.sin(a) * r)}`;
+  let d = "";
+  for (let i = 0; i < 4; i++) {
+    const a = UP + (i * TAU) / 4;
+    const mid = a + TAU / 8;
+    d += (i === 0 ? "M" : "") + t(a, rOuter) + "Q" + t(mid, pinch) + " " + t(a + TAU / 4, rOuter);
+  }
+  return d + "Z";
+}
+
+function knot(frayed: boolean): string {
+  // A wrapped knot: an oval body with three wrap bands and two tails.
+  let d = poly([[C - 46, C - 34], [C + 46, C - 34], [C + 58, C], [C + 46, C + 34], [C - 46, C + 34], [C - 58, C]]);
+  d += poly([[C - 30, C - 38], [C - 18, C - 38], [C - 18, C + 38], [C - 30, C + 38]]);
+  d += poly([[C - 6, C - 38], [C + 6, C - 38], [C + 6, C + 38], [C - 6, C + 38]]);
+  d += poly([[C + 18, C - 38], [C + 30, C - 38], [C + 30, C + 38], [C + 18, C + 38]]);
+  if (frayed) {
+    d += poly([[16, C - 8], [72, C - 14], [74, C - 2], [30, C + 16]]);
+    d += poly([[184, C - 2], [244, C - 22], [236, C + 4], [182, C + 14]]);
+  } else {
+    d += poly([[16, C - 10], [72, C - 10], [72, C + 10], [16, C + 10]]);
+    d += poly([[184, C - 10], [240, C - 10], [240, C + 10], [184, C + 10]]);
+  }
+  return d;
+}
+
+function cocoonPip(): string {
+  // Spindle: the cocoon silhouette (tapered both ends).
+  return (
+    `M${C} 18` +
+    `C${C + 62} 52 ${C + 70} 120 ${C + 60} 170` +
+    `C${C + 50} 210 ${C + 20} 236 ${C} 240` +
+    `C${C - 20} 236 ${C - 50} 210 ${C - 60} 170` +
+    `C${C - 70} 120 ${C - 62} 52 ${C} 18Z`
+  );
 }
 
 function check(): string {
@@ -176,7 +207,7 @@ function hand(open: boolean): string {
 
 export const GLYPH_PATHS: Readonly<Record<GlyphName, string>> = {
   BRACKET_4TICK: bracket4(),
-  SILK_STAR_4PT: star(4, 112, 30),
+  SILK_STAR_4PT: silkStar(116, 26),
   CHEVRON: chevronUp(56, 96, 96, 44),
   CHEVRON_OUTLINE:
     poly([[C - 100, 168], [C, 52], [C + 100, 168], [C + 70, 190], [C, 108], [C - 70, 190]]) +
@@ -193,11 +224,11 @@ export const GLYPH_PATHS: Readonly<Record<GlyphName, string>> = {
   PIP_1: pips(1),
   PIP_2: pips(2),
   PIP_3: pips(3),
-  KNOT: circle(C, C, 52) + poly([[16, 116], [240, 116], [240, 140], [16, 140]]),
-  KNOT_FRAYED: circle(C, C, 52) + poly([[16, 116], [72, 108], [76, 148], [16, 140]]) + poly([[184, 108], [240, 120], [240, 136], [180, 150]]),
-  COCOON_PIP: poly([[C, 20], [196, 72], [204, 172], [C, 236], [52, 172], [60, 72]]),
+  KNOT: knot(false),
+  KNOT_FRAYED: knot(true),
+  COCOON_PIP: cocoonPip(),
   COCOON_PIP_CRACKED:
-    poly([[C, 20], [196, 72], [204, 172], [C, 236], [52, 172], [60, 72]]) +
+    cocoonPip() +
     poly([[118, 40], [146, 96], [112, 132], [150, 196], [140, 200], [100, 132], [132, 96], [108, 44]]),
   RING_ARC_NOTCH: arcBand(80, 108, UP + 0.3, UP + TAU - 0.3),
   RING_CHEVRON: ring(80, 108) + chevronUp(84, 52, 52, 22),
@@ -207,7 +238,7 @@ export const GLYPH_PATHS: Readonly<Record<GlyphName, string>> = {
     arcBand(76, 104, UP + 2.4, UP + 3.6) +
     arcBand(72, 100, UP + 4.4, UP + 5.8),
   DIAMOND: DIAMOND_OUTER,
-  DIAMOND_STAR: DIAMOND_OUTER + star(4, 64, 18),
+  DIAMOND_STAR: DIAMOND_OUTER + silkStar(70, 16),
   HOLLOW_CIRCLE: ring(84, 108),
   CRACK: poly([[116, 16], [150, 80], [120, 120], [168, 184], [140, 240], [126, 236], [146, 186], [100, 124], [130, 80], [102, 22]]),
   HAND_HOLD: hand(false),
