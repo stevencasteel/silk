@@ -223,7 +223,7 @@ export class WeaverBrainSystem implements ISystem {
     this.selector.tick(dt, kit, inCombat);
 
     if (this.active?.type === "PATROL" && inCombat && !kit.ctx.runtime.encounterReadout.bossPassive) {
-      if (this.selector.decide(kit, dt)) this.startAttack();
+      if (this.selector.decide(kit)) this.startAttack();
     }
 
     if (this.active) {

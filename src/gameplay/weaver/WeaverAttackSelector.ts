@@ -166,6 +166,11 @@ export class WeaverAttackSelector {
     if (this.reaction && kit.simTime > this.reactionExpire) this.reaction = null;
     if (inCombat) this.idle += dt;
 
+    // Time the player has camped inside the minimum shot range. Counted in
+    // parallel with the slot gap so a camper is answered on the gap, not gap + wait.
+    if (inCombat && Math.hypot(kit.px - kit.spinX, kit.py - kit.spinY) < WEAVER_ENCOUNTER.MIN_SHOT_RANGE) this.rangeWait += dt;
+    else this.rangeWait = 0;
+
     // Proximity shockwave (03 E5): from P2, the player within 9 u of the body
     // for 1.0 s, outside any strike phase.
     const S = WEAVER_ATTACKS.SHOCKWAVE;
@@ -191,7 +196,6 @@ export class WeaverAttackSelector {
   /** The brain finished an attack and its punish window: the gap starts now. */
   public attackFinished(kit: WeaverKit): void {
     this.gapTimer = Math.max(this.gapTimer, kit.slotGap());
-    this.rangeWait = 0;
   }
 
   public attackStarted(kind: WeaverAttackKind, kit: WeaverKit, damaging: boolean): void {
@@ -209,7 +213,7 @@ export class WeaverAttackSelector {
    * Called every PATROL tick. Fills `kit.plan` and returns true when an attack
    * should start now; false to keep patrolling.
    */
-  public decide(kit: WeaverKit, dt: number): boolean {
+  public decide(kit: WeaverKit): boolean {
     // Fairness blockers that even the overdue rule respects.
     if (!kit.playerAlive || kit.playerTrapped) return false;
     if (kit.ctx.runtime.attackReadout.phase === "FRAY") return false;
@@ -250,7 +254,6 @@ export class WeaverAttackSelector {
     if (kind === "AIMED_SHOT" || kind === "FAN3" || kind === "FAN5") {
       const d = Math.hypot(kit.px - kit.spinX, kit.py - kit.spinY);
       if (d < WEAVER_ENCOUNTER.MIN_SHOT_RANGE) {
-        this.rangeWait += dt;
         if (this.rangeWait < WEAVER_MOTION.SHOT_RANGE_WAIT && !overdue) return false;
         this.rangeWait = 0;
         // Camping under the boss: the close-range answers are the plumb line,
@@ -263,7 +266,6 @@ export class WeaverAttackSelector {
         }
       }
     }
-    this.rangeWait = 0;
 
     const cost = attackCost(kind, kit.phase);
     const answer = kit.ctx.services.attackGate.canStartAttack(kind, cost, this.gateAnswer);
