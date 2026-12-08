@@ -58,7 +58,8 @@ export const ARENA_CONFIG = {
     OFFSCREEN_MAX_Y: 42.0
   },
   TETHER: {
-    INITIAL_LENGTH: 5.4
+    /** Matches ATTACK.REBOUND_REEL_TARGET: enough rope to swing to a wall (pay-out has no touch binding). */
+    INITIAL_LENGTH: 12
   },
   SCROLL_SPEED: {
     BASE: 6.75

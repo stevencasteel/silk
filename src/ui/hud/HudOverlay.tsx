@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
+import { uiCommands } from "../app/uiCommands";
 import { usePlayerStore, useWeaverStore, useOverlayStore, useInputStore } from "./hudStore";
 import { useShallow } from "zustand/react/shallow";
 import { Trophy, Skull, RotateCcw, Trash2, Heart, ShieldAlert, Cpu, Package, Layers, Loader2, Lock, Unlock, Check, Monitor, Download } from "lucide-react";
@@ -275,8 +276,8 @@ export const HudOverlay: React.FC = () => {
   const isDownPressed = !!(pressedKeys["s"] || pressedKeys["arrowdown"]);
 
   const handleRetryClick = useCallback(() => {
-    publishEvent(GameEvent.GAME_RESTART_REQUESTED, { fromCheckpoint: 0 });
-  }, [publishEvent]);
+    uiCommands.restart(0);
+  }, []);
 
   const playTickSynth = useCallback(() => {
     publishEvent(GameEvent.UI_SFX_TICK, undefined);
@@ -415,7 +416,8 @@ export const HudOverlay: React.FC = () => {
     }
 
     playConfirmSynth();
-    publishEvent(GameEvent.USER_GESTURE_REGISTERED, undefined);
+    // Starts the run through the new UI layer: gesture, screen = playing, UI_START_RUN_REQUESTED.
+    uiCommands.startRun();
     useOverlayStore.getState().setAwaitingGesture(false);
     useOverlayStore.getState().setBootStatus("READY");
 
@@ -423,7 +425,7 @@ export const HudOverlay: React.FC = () => {
     if (canvas) {
       canvas.focus();
     }
-  }, [bootStatus, awaitingGesture, playConfirmSynth, publishEvent]);
+  }, [bootStatus, awaitingGesture, playConfirmSynth]);
 
   useEffect(() => {
     if (bootStatus === "READY" && awaitingGesture) {

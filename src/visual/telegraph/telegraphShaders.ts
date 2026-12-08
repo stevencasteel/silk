@@ -46,7 +46,7 @@ void main(void) {
 const FRAGMENT = `
 precision highp float;
 varying vec2 vUV;
-uniform vec4 tA;  // mode, progress 0..1, alpha, liveT (s; < 0 = not live)
+uniform vec4 tA;  // mode, progress 0..1, alpha, liveT in s, negative = not live
 uniform vec4 tB;  // size.x, size.y (u), aux1, aux2
 uniform vec4 tC;  // pips / count, variant (0 caution, 1 thorn, 2 gauze), crawl time (s), reduced motion
 uniform vec4 tD;  // edge width mult (signal assist), hatch mult, locked (0/1), aux3
@@ -199,7 +199,7 @@ void main(void) {
     float dEdge = abs(edgeY) - ew * 0.5;
     col = over(col, ink, fillOf(dEdge - ew * 0.8, aa) * dash * 0.9);
     col = over(col, c, fillOf(dEdge, aa) * dash);
-    // centre chevrons crawling toward the target (2 Hz), frozen at lock; RM: opacity fill
+    // centre chevrons crawling toward the target (2 Hz), frozen at lock, RM: opacity fill
     float gap = ${f(D.LANE_CHEVRON_GAP)};
     bool locked = tD.z > 0.5;
     float crawl = (rm || locked || live) ? 0.0 : tC.z * ${f(V.CHEVRON_HZ)} * gap;

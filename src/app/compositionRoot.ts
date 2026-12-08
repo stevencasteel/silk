@@ -186,6 +186,8 @@ export class CompositionRoot {
 
     if (import.meta.env.DEV) {
       installDevTools({ runtime, hitStop, services, broker, systemManager, engine });
+      // Dev console access to stores and refs (never read by game code).
+      Object.assign(window, { __silkCtx: context });
     }
 
     return engine;

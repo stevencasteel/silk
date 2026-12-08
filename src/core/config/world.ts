@@ -40,7 +40,7 @@ export const GRIME_DECALS = { TEXTURE: "T05", OPACITY: 0.6, MIN_ABS_X: 8 } as co
 export const LIGHTING_RIG_V2 = {
   KEY: { type: "directional", token: "MERCURY", intensity: 1.8, dir: [0.15, -1, 0.35], shadows: true },
   RIM: { type: "directional", token: "MERCURY", intensity: 1.6, dir: [0, -0.45, -0.89] },
-  AMBIENT: { type: "hemispheric", sky: "FAR_WALL", skyMult: 1.6, ground: "SODIUM_LIGHT", groundMult: 0.12, intensity: 0.35 },
+  AMBIENT: { type: "hemispheric", sky: "FAR_WALL", skyMult: 1.6, ground: "SODIUM_LIGHT", groundMult: 0.12, intensity: 0.7 },
   TETHER_LIGHT: { type: "point", range: 12, highTierOnly: true },   // colour/intensity per PowerVisual (POWER_VISUALS)
   WEAVER_LIGHT: { type: "point", range: 16, intensityByState: { IDLE: 10, WINDUP: 18, ACTIVE: 24, DEAD: 0 } },
   WEAVER_RIM_SPOT: { type: "spot", token: "MERCURY", intensity: 160, thrustMult: 1.8, thrustRamp: 0.1, p3Mult: 1.4,
@@ -64,7 +64,7 @@ export const ENV_STUDIO = {
 
 /** 02 §10 colour grade and post (replaces POST_PROCESSING_PRESETS; old key untouched until INT). */
 export const POST_V2 = {
-  TONEMAP: "ACES", EXPOSURE: 1.0, CONTRAST: 1.15,
+  TONEMAP: "ACES", EXPOSURE: 1.7, CONTRAST: 1.15,
   CURVES: {
     GLOBAL_SATURATION: 0,
     SHADOWS: { hue: 205, density: 10, saturation: -35, exposure: -4 },
@@ -74,7 +74,7 @@ export const POST_V2 = {
   LUT_URL: null,
   BLOOM: { threshold: 1.0, weight: 0.35, kernel: 64, scale: 0.5 },
   GLOW_LAYER: { intensity: 0.6, blurKernel: { HIGH: 32, LOW: 16 } },
-  VIGNETTE: { token: "VOID", weight: 1.4, DAMAGE_PULSE: { add: 0.6, dur: 0.3 }, LOW_HP: { add: 0.4, hz: 0.5 } },
+  VIGNETTE: { token: "VOID", weight: 0.9, DAMAGE_PULSE: { add: 0.6, dur: 0.3 }, LOW_HP: { add: 0.4, hz: 0.5 } },
   DESAT: { DAMAGE: { amount: -30, dur: 0.3 }, WEBBED: { amount: -20, dur: 0.25 } },
   GRAIN: { amount: 3, animatedOnHigh: true, offOnLow: true },
   CA: { BOSS_HIT: 8, BOSS_DEATH: 12, CAP: 12, PLAYER_DAMAGE: 0 },
