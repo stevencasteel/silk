@@ -11,6 +11,8 @@ import { TetherVisualizerSystem } from "../../gameplay/juice/TetherVisualizerSys
 import { glyphAtlas } from "../../visual/palette/GlyphAtlas";
 import { PowerReadoutBridgeSystem } from "../../visual/player/PowerReadout";
 import { WeaverVisualStateSystem } from "../../visual/weaver/WeaverVisualStateSystem";
+import { CocoonRingSystem } from "../../visual/player/CocoonRingSystem";
+import { StrikeReticleSystem } from "../../visual/player/StrikeReticleSystem";
 
 export function install({ context }: InstallContext): SystemEntry[] {
   context.services.provide("glyphAtlas", glyphAtlas);
@@ -22,5 +24,7 @@ export function install({ context }: InstallContext): SystemEntry[] {
     { name: "VisualStateDressingSystem", slot: "VISUAL_STATE_DRESSING", system: new VisualStateDressingSystem(context) },
     { name: "LegJointAnimationSystem", slot: "LEG_JOINT_ANIMATION", system: new LegJointAnimationSystem(context) },
     { name: "TetherVisualizerSystem", slot: "TETHER_VISUALIZER", system: new TetherVisualizerSystem(context) },
+    { name: "CocoonRingSystem", slot: "COCOON_RING", system: new CocoonRingSystem(context) },
+    { name: "StrikeReticleSystem", slot: "STRIKE_RETICLE", system: new StrikeReticleSystem(context) },
   ];
 }
