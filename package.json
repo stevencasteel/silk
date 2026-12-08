@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
     "check": "tsc -b && eslint .",
-    "lint:palette": "node scripts/check-palette.mjs"
+    "lint:palette": "node scripts/check-palette.mjs",
+    "textures": "node -e \"console.log('npm run textures: the texture pipeline (scripts/build_textures.mjs, 06 section 3) is owned by the texture/WP6 pipeline and runs outside this repo. Drop its output into public/textures/ (manifest.json + <id>-<size>.webp). The game runs with the folder empty.')\""
   },
   "dependencies": {
     "@babylonjs/core": "^7.47.0",

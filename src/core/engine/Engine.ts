@@ -52,11 +52,19 @@ export class Engine {
   public async start(): Promise<void> {
     try {
       this.isPaused = true;
-      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { status: "Starting engine...", progress: 0, phase: 0 });
+      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+        stage: "WORLD",
+        stageProgress: 0,
+        status: "Starting engine...",
+        progress: 0,
+        phase: 0
+      });
 
       await this.systemManager.initAll((phase, systemName, progress) => {
         const readableName = systemName.replace(/System$/, '').replace(/([A-Z])/g, ' $1').trim();
         this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+          stage: "WORLD",
+          stageProgress: progress,
           status: `Loading ${readableName}...`,
           progress: progress * 0.9,
           phase: phase
@@ -68,18 +76,33 @@ export class Engine {
       this.initDevHotkeys();
 
       this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+        stage: "SHADERS",
+        stageProgress: 0,
         status: "Warming up GPU pipeline...",
         progress: 0.94,
         phase: 3
       });
       await this.systemManager.warmUpAll();
 
-      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, { status: "READY", progress: 1, phase: 4 });
+      this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
+        stage: "READY",
+        stageProgress: 1,
+        status: "READY",
+        progress: 1,
+        phase: 4
+      });
 
       this.loop.start();
     } catch (error) {
       console.error("Critical error during engine startup:", error);
-      const errMsg = "BOOT FAILED: " + (error instanceof Error ? error.message : String(error));
+      const detail = error instanceof Error ? error.message : String(error);
+      const errMsg = "BOOT FAILED: " + detail;
+      // 04 §5.4: the fatal screen keys off BOOT_FAILED (WP8); the legacy
+      // status string below keeps today's loading overlay behaviour.
+      this.broker.publish(GameEvent.BOOT_FAILED, {
+        code: /webgl|context/i.test(detail) ? "WEBGL_UNAVAILABLE" : "UNKNOWN",
+        detail
+      });
       this.broker.publish(GameEvent.GAME_BOOT_PROGRESS, {
         status: errMsg,
         progress: 0,
