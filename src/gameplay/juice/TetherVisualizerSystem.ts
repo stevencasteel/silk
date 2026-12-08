@@ -1,469 +1,560 @@
-import { getWeaverStingerTip } from "../../core/utils/EngineUtils";
+/**
+ * The tether as a living band (01 §8.3, 02 §3.1 / §7.2, 05 §7.6, TD1/TD2).
+ * Owner: WP7. Slot TETHER_VISUALIZER (RenderSync, sim time).
+ *
+ * Everything reads `attackReadout.power` → `POWER_VISUALS` (nobody re-derives
+ * power) and moves on sim time (`clock.simTime` / sim dt), so the band
+ * freezes in a hit-stop and the hit's standing wave plays after it.
+ *
+ * - Geometry: zero-allocation BandTube, 12 sides HIGH / 8 LOW, 24 points,
+ *   anchored on the spinneret (`getWeaverAbdomenTip`, 01 §6.1).
+ * - Radius THINS under draw: 0.14 → 0.09 by charge01 (TD2); emissive core
+ *   0.6 → 3.0 carries visibility; sag 0.6 → 0 over DRAW.
+ * - STRAINED: lateral vibration amp = BASE + K × strain01 (the old
+ *   `(tension − 1)` sign bug made it shrink at max strain; fixed), DANGER
+ *   fresnel edge. Reduced motion caps it at 0.02.
+ * - READY shimmer band (1.5 Hz, position not luminance), LOOSE contraction
+ *   pulse cocoon → anchor in 0.10 s, HIT standing wave (3 nodes, 7 Hz, 0.35,
+ *   0.6 s decay, ×0.3 under RM), whip-catch wobble, FRAY knot.
+ * - Chain strands: `chain` helical strands (HIGH tier; ring beads carry the
+ *   count on LOW).
+ * - GATHER (03 §5.7): CAUTION knots crawl down the band at 2 Hz spacing and a
+ *   hand-grip glyph sits above the cocoon; RM fills them in place instead.
+ */
+import * as BABYLON from "@babylonjs/core";
 import { ISystem } from "../../contracts/ISystem";
 import { SystemPhase } from "../../contracts/SystemPhase";
-import {
-  TransformComponent,
-  TetherComponent,
-  TraversalStateComponent,
-  InputIntentComponent
-} from "../../core/ecs/Components";
+import { TelegraphKind, type AttackPhase } from "../../contracts/Readouts";
 import { SystemContext } from "../../core/engine/SystemContext";
-import { VISUAL_JUICE_CONFIG, ARENA_CONFIG, GAMEPLAY_TUNING } from "../../core/engine/ArenaConfig";
-import * as BABYLON from "@babylonjs/core";
+import { TransformComponent, TetherComponent } from "../../core/ecs/Components";
+import { ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { GameEvent } from "../../core/events/GameEvents";
+import { getWeaverAbdomenTip, SubscriptionTracker } from "../../core/utils/EngineUtils";
+import { POWER_VISUALS } from "../../core/config/power";
+import { ACTOR_MATERIALS, TETHER_BAND, RING_DRAW } from "../../core/config/actors";
+import { WEAVER_ATTACKS } from "../../core/config/weaverAttacks";
+import { SIGNAL_EMISSIVE, palLinear } from "../../core/engine/Palette";
+import { getQualityTier } from "../../visual/scene/QualityTier";
+import { markGlow, markSignal, SignalRole } from "../../visual/meshMeta";
+import { BandTube } from "../../visual/materials/BandTube";
+import { TetherBandPlugin } from "../../visual/materials/TetherBandPlugin";
+import { createStrandTexture } from "../../visual/materials/StrandTexture";
+import { createGlyphQuad, setGlyphRect, type GlyphQuad } from "../../visual/materials/GlyphQuadMaterial";
+import { attackReadoutOf, isGrippingPhase } from "../../visual/player/PowerReadout";
+import { approach, clamp01 } from "../../visual/player/Spring";
+import type { GlyphUv } from "../../contracts/IServices";
+
+const B = TETHER_BAND;
+const TAU = Math.PI * 2;
+const SNAP_POINTS = 12;
+const STRAND_SIDES = 6;
+const MAX_STRANDS = 3;
+
+interface KnotSlot {
+  mesh: BABYLON.Mesh;
+  q: GlyphQuad;
+}
 
 export class TetherVisualizerSystem implements ISystem {
   readonly phase = SystemPhase.RenderSync;
+  readonly timeDomain = "sim" as const;
 
-  private readonly SEGMENTS = VISUAL_JUICE_CONFIG.TETHER_ROPE.SEGMENTS;
-  private readonly MAX_SAG = VISUAL_JUICE_CONFIG.TETHER_ROPE.MAX_SAG;
-  private readonly BASE_RADIUS = VISUAL_JUICE_CONFIG.TETHER_ROPE.BASE_RADIUS;
-  private readonly MAX_RADIUS = VISUAL_JUICE_CONFIG.TETHER_ROPE.MAX_RADIUS;
+  private band: BandTube | null = null;
+  private strands: BandTube[] = [];
+  private snapA: BandTube | null = null;
+  private snapB: BandTube | null = null;
+  private mat: BABYLON.PBRMaterial | null = null;
+  private strandMat: BABYLON.PBRMaterial | null = null;
+  private fx: TetherBandPlugin | null = null;
+  private strandTex: BABYLON.Texture | null = null;
+  private knots: KnotSlot[] = [];
+  private grip: KnotSlot | null = null;
+  private frayKnot: KnotSlot | null = null;
+  private readonly subs = new SubscriptionTracker();
+  private readonly lowTier = getQualityTier().name === "low";
 
-  private tetherMesh: BABYLON.Mesh | null = null;
-  private tetherMeshAnchor: BABYLON.Mesh | null = null;
-  private tetherMeshPlayer: BABYLON.Mesh | null = null;
-  private tetherMat: BABYLON.PBRMaterial | null = null;
+  // ---- eased visual state --------------------------------------------------------
+  private readonly core = new BABYLON.Color3();
+  private coreI = POWER_VISUALS.SWING.coreEmissive;
+  private radius = POWER_VISUALS.SWING.radius[0];
+  private sag = B.SAG_FREE;
+  private edgeI = 0;
+  private readonly _c = new BABYLON.Color3();
+  private strandAlpha = [0, 0, 0];
 
-  private currentAlbedo = new BABYLON.Color3(0.85, 0.85, 0.88);
-  private currentEmissive = new BABYLON.Color3(0, 0, 0);
-  private currentEmissiveIntensity = 0.0;
+  // ---- timers (sim seconds; < 0 = idle) ---------------------------------------------
+  private waveT = -1;
+  private pulseT = -1;
+  private catchT = -1;
+  private frayT = -1;
+  private snapT = -1;
+  private wasAttached = true;
+  private prevPhase: AttackPhase = "FREE";
+  private gatherId = -1;
+  private gatherT = -1;
+  private gatherDur = 0;
 
-  private points: BABYLON.Vector3[] = [];
-  private pointsAnchor: BABYLON.Vector3[] = [];
-  private pointsPlayer: BABYLON.Vector3[] = [];
+  // ---- scratch ---------------------------------------------------------------------
+  private readonly anchor = new BABYLON.Vector3();
+  private readonly player = new BABYLON.Vector3();
+  private readonly ctrl = new BABYLON.Vector3();
+  private readonly _local = new BABYLON.Vector3();
+  private readonly _q = new BABYLON.Quaternion();
+  private readonly _uv: GlyphUv = { u0: 0, v0: 0, u1: 1, v1: 1 };
 
-  private scratchAnchor = new BABYLON.Vector3();
-  private scratchPlayer = new BABYLON.Vector3();
-  private scratchCtrl = new BABYLON.Vector3();
-  private _localHeadTop = new BABYLON.Vector3();
-
-  private isSnapped = false;
-  private snapTimer = 0.0;
-  private readonly maxSnapDuration = VISUAL_JUICE_CONFIG.TETHER_ROPE.MAX_SNAP_DURATION_SECONDS;
-
-  constructor(private context: SystemContext) {
-    for (let i = 0; i <= this.SEGMENTS; i++) {
-      this.points.push(new BABYLON.Vector3(0, 0, 0));
-    }
-    for (let i = 0; i <= 12; i++) {
-      this.pointsAnchor.push(new BABYLON.Vector3(0, 0, 0));
-      this.pointsPlayer.push(new BABYLON.Vector3(0, 0, 0));
-    }
-  }
+  constructor(private context: SystemContext) {}
 
   public init(): void {
     const scene = this.context.visualQuery.getScene();
     if (!scene) return;
+    const sides = this.lowTier ? ACTOR_MATERIALS.TETHER.sides.LOW : ACTOR_MATERIALS.TETHER.sides.HIGH;
 
-    this.tetherMat = new BABYLON.PBRMaterial("tetherMat", scene);
-    this.tetherMat.metallic = 0.1;
-    this.tetherMat.roughness = 0.65;
-    this.tetherMat.sheen.isEnabled = true;
-    this.tetherMat.sheen.intensity = 0.85;
-    this.tetherMat.sheen.roughness = 0.5;
-    this.tetherMat.emissiveIntensity = 0.0;
-    this.tetherMat.albedoColor = new BABYLON.Color3(0.85, 0.85, 0.88);
-    this.tetherMat.emissiveColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-    this.tetherMat.disableLighting = false;
-    this.tetherMat.enableSpecularAntiAliasing = true;
+    const mat = new BABYLON.PBRMaterial("tetherMat", scene);
+    palLinear(ACTOR_MATERIALS.TETHER.albedo, mat.albedoColor);
+    mat.metallic = ACTOR_MATERIALS.TETHER.metallic;
+    mat.roughness = ACTOR_MATERIALS.TETHER.roughness;
+    mat.sheen.isEnabled = true;
+    mat.sheen.intensity = 0.5;
+    this.strandTex = createStrandTexture(scene);
+    mat.emissiveTexture = this.strandTex;
+    palLinear("THREAD", this.core);
+    mat.emissiveColor.copyFrom(this.core).scaleInPlace(this.coreI);
+    mat.backFaceCulling = true;
+    this.fx = new TetherBandPlugin(mat);
+    this.mat = mat;
 
-    this.tetherMesh = BABYLON.MeshBuilder.CreateTube(
-      "tetherTube",
-      {
-        path: this.points,
-        radius: this.BASE_RADIUS,
-        tessellation: 8,
-        cap: BABYLON.Mesh.NO_CAP,
-        updatable: true
-      },
-      scene
+    this.band = new BandTube("tetherBand", scene, B.PATH_POINTS, sides);
+    this.band.mesh.material = mat;
+    markGlow(this.band.mesh, ACTOR_MATERIALS.TETHER.glow);
+    markSignal(this.band.mesh, SignalRole.POWER);
+
+    const strandMat = new BABYLON.PBRMaterial("tetherStrandMat", scene);
+    palLinear("PEARL", strandMat.albedoColor);
+    strandMat.metallic = 0;
+    strandMat.roughness = 0.5;
+    strandMat.alpha = 0;
+    this.strandMat = strandMat;
+    if (!this.lowTier) {
+      for (let i = 0; i < MAX_STRANDS; i++) {
+        const s = new BandTube(`tetherStrand_${i}`, scene, B.PATH_POINTS, STRAND_SIDES);
+        s.mesh.material = strandMat;
+        s.mesh.setEnabled(false);
+        markGlow(s.mesh, ACTOR_MATERIALS.TETHER.glow * 0.5);
+        this.strands.push(s);
+      }
+    }
+
+    this.snapA = new BandTube("tetherSnapA", scene, SNAP_POINTS, sides);
+    this.snapB = new BandTube("tetherSnapB", scene, SNAP_POINTS, sides);
+    this.snapA.mesh.material = mat;
+    this.snapB.mesh.material = mat;
+    this.snapA.mesh.setEnabled(false);
+    this.snapB.mesh.setEnabled(false);
+
+    // GATHER knots, the grip glyph and the FRAY knot (glyph atlas quads).
+    const atlas = this.context.services.glyphAtlas.texture(scene) as BABYLON.BaseTexture | null;
+    const makeQuad = (name: string, size: number): KnotSlot => {
+      const mesh = BABYLON.MeshBuilder.CreatePlane(name, { size }, scene);
+      const q = createGlyphQuad(name + "Mat", scene, atlas);
+      mesh.material = q.mat;
+      mesh.renderingGroupId = RING_DRAW.GROUP;
+      mesh.isPickable = false;
+      mesh.setEnabled(false);
+      markGlow(mesh, 0.6);
+      return { mesh, q };
+    };
+    for (let i = 0; i < B.KNOT_POOL; i++) {
+      const k = makeQuad(`tetherKnot_${i}`, B.KNOT_SIZE);
+      this.context.services.glyphAtlas.uv("KNOT", this._uv);
+      setGlyphRect(k.q, this._uv);
+      palLinear("CAUTION", k.q.color).scaleInPlace(SIGNAL_EMISSIVE.CAUTION_START);
+      palLinear("CAUTION_INK", k.q.outline);
+      markSignal(k.mesh, SignalRole.CAUTION);
+      this.knots.push(k);
+    }
+    this.grip = makeQuad("tetherGripGlyph", B.KNOT_SIZE * 1.4);
+    this.context.services.glyphAtlas.uv("HAND_GRIP", this._uv);
+    setGlyphRect(this.grip.q, this._uv);
+    palLinear("CAUTION", this.grip.q.color).scaleInPlace(SIGNAL_EMISSIVE.CAUTION_START);
+    palLinear("CAUTION_INK", this.grip.q.outline);
+    this.frayKnot = makeQuad("tetherFrayKnot", B.KNOT_SIZE * 1.2);
+    this.context.services.glyphAtlas.uv("KNOT_FRAYED", this._uv);
+    setGlyphRect(this.frayKnot.q, this._uv);
+    palLinear("DANGER", this.frayKnot.q.color).scaleInPlace(SIGNAL_EMISSIVE.DANGER);
+    palLinear("VOID", this.frayKnot.q.outline);
+
+    // Authored strand mask (T10) when present.
+    void this.context.services.textures.get("T10", scene).then((h) => {
+      if (h && h.source === "authored" && this.mat) {
+        const t = h.texture as BABYLON.Texture;
+        t.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+        this.mat.emissiveTexture = t;
+      }
+    });
+
+    const b = this.context.broker;
+    this.subs.add(
+      b.subscribe(GameEvent.TELEGRAPH_STARTED, (e) => {
+        if (e.kind !== TelegraphKind.GATHER) return;
+        this.gatherId = e.id;
+        this.gatherT = 0;
+        this.gatherDur = e.duration;
+      })
     );
-    this.tetherMesh.material = this.tetherMat;
-
-    this.tetherMeshAnchor = BABYLON.MeshBuilder.CreateTube(
-      "tetherTubeAnchor",
-      {
-        path: this.pointsAnchor,
-        radius: this.BASE_RADIUS,
-        tessellation: 8,
-        cap: BABYLON.Mesh.NO_CAP,
-        updatable: true
-      },
-      scene
+    this.subs.add(
+      b.subscribe(GameEvent.TELEGRAPH_RESOLVED, (e) => {
+        if (e.id === this.gatherId) this.gatherT = -1;
+      })
     );
-    this.tetherMeshAnchor.material = this.tetherMat;
-    this.tetherMeshAnchor.setEnabled(false);
-
-    this.tetherMeshPlayer = BABYLON.MeshBuilder.CreateTube(
-      "tetherTubePlayer",
-      {
-        path: this.pointsPlayer,
-        radius: this.BASE_RADIUS,
-        tessellation: 8,
-        cap: BABYLON.Mesh.NO_CAP,
-        updatable: true
-      },
-      scene
+    this.subs.add(b.subscribe(GameEvent.WHIP_CAUGHT, () => (this.catchT = 0)));
+    this.subs.add(
+      b.subscribe(GameEvent.GAME_RESET, () => {
+        this.gatherT = -1;
+        this.waveT = this.pulseT = this.catchT = this.frayT = this.snapT = -1;
+      })
     );
-    this.tetherMeshPlayer.material = this.tetherMat;
-    this.tetherMeshPlayer.setEnabled(false);
   }
 
+  // ===================================================================================
+  // update (sim): timers, transitions, eased colour / radius
+  // ===================================================================================
+
   public update(dt: number): void {
-    const tethers = this.context.stores.get<TetherComponent>("tether");
-    const tether = tethers.get(this.context.refs.player);
-    if (!tether) return;
-
-    if (!tether.isAttached) {
-      if (!this.isSnapped) {
-        this.isSnapped = true;
-        this.snapTimer = 0.0;
-      }
-      this.snapTimer = Math.min(this.maxSnapDuration, this.snapTimer + dt);
-    } else {
-      this.isSnapped = false;
-      this.snapTimer = 0.0;
+    const a = attackReadoutOf(this.context.runtime);
+    const phase = a.phase;
+    const prev = this.prevPhase;
+    if (phase !== prev) {
+      if ((phase === "LOOSE" || phase === "STRIKE") && isGrippingPhase(prev)) this.pulseT = 0;
+      if (phase === "HIT") this.waveT = 0;
+      if (phase === "TUMBLE" && prev === "MISS") this.catchT = 0;
+      if (phase === "FRAY") this.frayT = 0;
+      this.prevPhase = phase;
+    }
+    if (this.waveT >= 0) this.waveT = this.waveT + dt > B.WAVE_DECAY ? -1 : this.waveT + dt;
+    if (this.pulseT >= 0) this.pulseT = this.pulseT + dt > B.PULSE_TIME ? -1 : this.pulseT + dt;
+    if (this.catchT >= 0) this.catchT = this.catchT + dt > B.CATCH_TIME ? -1 : this.catchT + dt;
+    if (this.frayT >= 0) this.frayT = this.frayT + dt > B.FRAY_KNOT_TIME ? -1 : this.frayT + dt;
+    if (this.snapT >= 0) this.snapT = this.snapT + dt > B.SNAP_TIME ? -1 : this.snapT + dt;
+    if (this.gatherT >= 0) {
+      this.gatherT += dt;
+      if (this.gatherT > this.gatherDur + WEAVER_ATTACKS.GATHER.REEL_TIME) this.gatherT = -1;
     }
 
-    const travs = this.context.stores.get<TraversalStateComponent>("traversal");
-    const pTrav = travs ? travs.get(this.context.refs.player) : undefined;
-    const inputs = this.context.stores.get<InputIntentComponent>("input");
-    const pInput = inputs ? inputs.get(this.context.refs.player) : undefined;
-
-    let isChargingFling = false;
-    if (pTrav && pTrav.state === "WALL_STICKING" && pInput && pTrav.wallDir !== 0) {
-      if (pInput.x === pTrav.wallDir) {
-        isChargingFling = true;
-      }
+    const tether = this.context.stores.get<TetherComponent>("tether").get(this.context.refs.player);
+    if (tether) {
+      if (this.wasAttached && !tether.isAttached) this.snapT = 0;
+      this.wasAttached = tether.isAttached;
     }
 
-    const tension = Math.max(0, Math.min(1.0, tether.tension));
-    const targetAlbedo = new BABYLON.Color3(0.85, 0.85, 0.88);
-    const targetEmissive = new BABYLON.Color3(0.0, 0.0, 0.0);
-    let targetIntensity = 0.0;
+    // ---- colour / intensity / radius / sag targets (TD1 / TD2) ------------------
+    const row = POWER_VISUALS[a.power];
+    let targetI = row.coreEmissive;
+    let rT = 0;
+    let sagTarget = 0;
+    if (a.power === "DRAW") {
+      targetI = POWER_VISUALS.SWING.coreEmissive + (row.coreEmissive - POWER_VISUALS.SWING.coreEmissive) * a.charge01;
+      rT = a.charge01;
+      sagTarget = B.SAG_REST * (1 - a.charge01);
+    } else if (a.power === "FRAY") {
+      rT = clamp01(a.phaseTime / B.FRAY_KNOT_TIME);
+    } else if (a.power === "SWING") {
+      sagTarget = isGrippingPhase(phase) ? B.SAG_REST : B.SAG_FREE * (1 - Math.min(1, tether ? tether.tension : 0));
+    }
+    const k = approach(B.COLOUR_RATE, dt);
+    palLinear(row.coreToken, this._c);
+    BABYLON.Color3.LerpToRef(this.core, this._c, k, this.core);
+    this.coreI += (targetI - this.coreI) * k;
+    const rTarget = row.radius[0] + (row.radius[1] - row.radius[0]) * rT;
+    this.radius += (rTarget - this.radius) * k;
+    this.sag += (sagTarget - this.sag) * approach(B.COLOUR_RATE * 0.5, dt);
+    this.edgeI += ((row.edgeToken ? (phase === "STRAINED" ? a.strain01 * SIGNAL_EMISSIVE.DANGER : SIGNAL_EMISSIVE.DANGER_EDGE) : 0) - this.edgeI) * k;
 
-    if (isChargingFling) {
-      const stage1Green = new BABYLON.Color3(0.133, 0.772, 0.368);
-      const stage2Gold = new BABYLON.Color3(0.95, 0.72, 0.05);
-      const stage3Red = new BABYLON.Color3(0.95, 0.05, 0.05);
-
-      if (tension >= 0.8) {
-        const progress3 = Math.max(0.0, Math.min(1.0, (tension - 0.8) / 0.2));
-        BABYLON.Color3.LerpToRef(stage2Gold, stage3Red, progress3, targetAlbedo);
-        targetEmissive.copyFrom(targetAlbedo);
-        targetIntensity = 1.8 + progress3 * 2.2;
-      } else if (tension >= 0.427) {
-        const progress2 = Math.max(0.0, Math.min(1.0, (tension - 0.427) / (0.8 - 0.427)));
-        BABYLON.Color3.LerpToRef(stage1Green, stage2Gold, progress2, targetAlbedo);
-        targetEmissive.copyFrom(targetAlbedo);
-        targetIntensity = 1.0 + progress2 * 0.8;
+    const rm = this.context.runtime.settings.reducedMotionEffective;
+    if (this.mat && this.fx) {
+      this.mat.emissiveColor.copyFrom(this.core).scaleInPlace(this.coreI);
+      const tex = this.mat.emissiveTexture as BABYLON.Texture | null;
+      if (tex && !rm) tex.uOffset = (tex.uOffset - (row.scrollUps * dt) / B.STRAND_PITCH) % 1;
+      this.fx.core.copyFrom(this.core).scaleInPlace(this.coreI);
+      palLinear(row.edgeToken ?? "DANGER", this.fx.edge);
+      this.fx.edgeIntensity = this.edgeI;
+      // READY shimmer: travels cocoon → anchor at 1.5 Hz (≤ 2 Hz), static +15% under RM.
+      const shimmerOn = a.power === "READY" || a.power === "PERFECT";
+      if (shimmerOn && !rm) {
+        const simT = this.context.runtime.clock.simTime;
+        this.fx.shimmerCenter = 1 - ((simT * B.SHIMMER_HZ) % 1);
+        this.fx.shimmerWidth = B.SHIMMER_WIDTH;
+        this.fx.shimmerGain = B.SHIMMER_GAIN;
       } else {
-        const progress1 = tension > 0.001
-          ? 0.38 + Math.min(0.62, Math.pow(tension / 0.427, 0.45) * 0.62)
-          : 0.0;
-        const baseWhite = new BABYLON.Color3(0.85, 0.85, 0.88);
-        BABYLON.Color3.LerpToRef(baseWhite, stage1Green, progress1, targetAlbedo);
-        targetEmissive.copyFrom(targetAlbedo);
-        targetIntensity = progress1 * 1.0;
+        this.fx.shimmerGain = 0;
+        if (shimmerOn) this.mat.emissiveColor.scaleInPlace(1 + RING_DRAW.RM_STATIC_BOOST);
+      }
+      if (this.pulseT >= 0) {
+        this.fx.pulseCenter = 1 - this.pulseT / B.PULSE_TIME;
+        this.fx.pulseWidth = B.PULSE_WIDTH;
+        this.fx.pulseGain = B.PULSE_GAIN;
+      } else {
+        this.fx.pulseGain = 0;
       }
     }
 
-    const lerpRate = 1.0 - Math.exp(-dt * 10.0);
-    BABYLON.Color3.LerpToRef(this.currentAlbedo, targetAlbedo, lerpRate, this.currentAlbedo);
-    BABYLON.Color3.LerpToRef(this.currentEmissive, targetEmissive, lerpRate, this.currentEmissive);
-    this.currentEmissiveIntensity += (targetIntensity - this.currentEmissiveIntensity) * lerpRate;
-
-    if (this.tetherMat) {
-      this.tetherMat.albedoColor.copyFrom(this.currentAlbedo);
-      this.tetherMat.emissiveColor.copyFrom(this.currentEmissive);
-      this.tetherMat.emissiveIntensity = this.currentEmissiveIntensity;
+    // ---- chain strands fade (HIGH) ---------------------------------------------------
+    for (let i = 0; i < this.strands.length; i++) {
+      const target = i < a.chain && tether?.isAttached ? 1 : 0;
+      const step = dt / B.STRAND_FADE;
+      this.strandAlpha[i] = clamp01(this.strandAlpha[i] + (target > this.strandAlpha[i] ? step : -step));
     }
+    if (this.strandMat) {
+      palLinear("PEARL", this.strandMat.emissiveColor).scaleInPlace(this.coreI * 0.5);
+      let maxA = 0;
+      for (let i = 0; i < this.strandAlpha.length; i++) maxA = Math.max(maxA, this.strandAlpha[i]);
+      this.strandMat.alpha = maxA;
+    }
+  }
+
+  // ===================================================================================
+  // render: path + geometry (positions follow the interpolated nodes)
+  // ===================================================================================
+
+  private endpoints(alpha: number): boolean {
+    const { stores, refs, visualQuery } = this.context;
+    const pTrans = stores.get<TransformComponent>("transform").get(refs.player);
+    const tether = stores.get<TetherComponent>("tether").get(refs.player);
+    if (!pTrans || !tether) return false;
+    const pNode = visualQuery.getTransformNode(refs.player);
+    if (pNode) {
+      this._local.set(0, ARENA_CONFIG.ENTITY.PLAYER_HEIGHT / 2, 0);
+      BABYLON.Vector3.TransformCoordinatesToRef(this._local, pNode.computeWorldMatrix(true), this.player);
+    } else {
+      this.player.set(pTrans.prevX + (pTrans.x - pTrans.prevX) * alpha, pTrans.prevY + (pTrans.y - pTrans.prevY) * alpha, 0);
+    }
+    const wNode = visualQuery.getTransformNode(refs.weaver);
+    if (wNode) {
+      const q = wNode.rotationQuaternion ?? BABYLON.Quaternion.FromEulerAnglesToRef(wNode.rotation.x, wNode.rotation.y, wNode.rotation.z, this._q);
+      const tip = getWeaverAbdomenTip(wNode.position.x, wNode.position.y, wNode.position.z, q.x, q.y, q.z, q.w, ARENA_CONFIG.ENTITY.WEAVER_RADIUS, 1);
+      this.anchor.copyFrom(tip);
+    } else {
+      this.anchor.set(tether.anchorX, tether.anchorY, tether.anchorZ);
+    }
+    return true;
   }
 
   public render(alpha: number): void {
-    if (!this.tetherMesh || !this.tetherMat || !this.tetherMeshAnchor || !this.tetherMeshPlayer)
+    const band = this.band;
+    if (!band || !this.mat) return;
+    const tether = this.context.stores.get<TetherComponent>("tether").get(this.context.refs.player);
+    if (!tether || !this.endpoints(alpha)) return;
+
+    if (!tether.isAttached) {
+      band.mesh.setEnabled(false);
+      for (let i = 0; i < this.strands.length; i++) this.strands[i].mesh.setEnabled(false);
+      this.renderSnap();
+      this.hideGlyphs();
       return;
+    }
+    this.snapA?.mesh.setEnabled(false);
+    this.snapB?.mesh.setEnabled(false);
+    band.mesh.setEnabled(true);
 
-    const transforms = this.context.stores.get<TransformComponent>("transform");
-    const tethers = this.context.stores.get<TetherComponent>("tether");
+    const a = attackReadoutOf(this.context.runtime);
+    const rm = this.context.runtime.settings.reducedMotionEffective;
+    const simT = this.context.runtime.clock.simTime;
+    const ax = this.anchor.x, ay = this.anchor.y, az = this.anchor.z;
+    const px = this.player.x, py = this.player.y, pz = this.player.z;
+    let dx = px - ax;
+    let dy = py - ay;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
+    dx /= len;
+    dy /= len;
+    const nx = -dy; // in-plane normal
+    const ny = dx;
+    this.ctrl.set((ax + px) * 0.5, (ay + py) * 0.5 - this.sag, (az + pz) * 0.5 + B.BEZIER_DEPTH);
 
-    const pTrans = transforms.get(this.context.refs.player);
-    const tether = tethers.get(this.context.refs.player);
-    if (!pTrans || !tether) return;
+    // Lateral displacement amplitudes.
+    let vib = 0;
+    if (a.phase === "STRAINED") {
+      vib = B.VIB_BASE + B.VIB_K * a.strain01;
+      if (rm) vib = Math.min(B.VIB_RM_MAX, vib * B.RM_SCALE);
+    }
+    const vibS = vib > 0 ? Math.sin(simT * B.VIB_HZ * TAU) * vib : 0;
+    let wave = 0;
+    let waveC = 0;
+    if (this.waveT >= 0) {
+      wave = B.WAVE_AMP * (1 - this.waveT / B.WAVE_DECAY) * (rm ? B.RM_SCALE : 1);
+      waveC = Math.cos(this.waveT * B.WAVE_HZ * TAU);
+    }
+    let wob = 0;
+    if (this.catchT >= 0) wob = B.CATCH_AMP * Math.sin((this.catchT / B.CATCH_TIME) * TAU) * (rm ? B.RM_SCALE : 1);
+    const pulseC = this.pulseT >= 0 ? 1 - this.pulseT / B.PULSE_TIME : -10;
 
-    const pNode = this.context.visualQuery.getTransformNode(this.context.refs.player);
+    const P = band.path;
+    const n = band.points;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1);
+      const u = 1 - t;
+      let x = u * u * ax + 2 * u * t * this.ctrl.x + t * t * px;
+      let y = u * u * ay + 2 * u * t * this.ctrl.y + t * t * py;
+      const z = u * u * az + 2 * u * t * this.ctrl.z + t * t * pz;
+      const env = Math.sin(Math.PI * t);
+      const d = env * (vibS + wob) + wave * Math.sin(B.WAVE_NODES * Math.PI * t) * waveC;
+      x += nx * d;
+      y += ny * d;
+      P[i * 3] = x;
+      P[i * 3 + 1] = y;
+      P[i * 3 + 2] = z;
+      const pd = (t - pulseC) / B.PULSE_WIDTH;
+      band.radii[i] = this.radius * (1 - 0.35 * Math.exp(-pd * pd));
+    }
+    band.commit();
+    const tex = this.mat.emissiveTexture as BABYLON.Texture | null;
+    if (tex) tex.uScale = Math.max(1, len / B.STRAND_PITCH);
 
-    if (tether.isAttached) {
-      this.tetherMesh.setEnabled(true);
-      this.tetherMeshAnchor.setEnabled(false);
-      this.tetherMeshPlayer.setEnabled(false);
+    this.renderStrands(band, len);
+    this.renderGlyphs(band, rm);
+  }
 
-      if (pNode) {
-        const height = ARENA_CONFIG.ENTITY.PLAYER_HEIGHT;
-        this._localHeadTop.set(0, height / 2, 0);
-        // The interpolation pass just moved the node; refresh its matrix so
-        // the thread attaches to this frame's cocoon, not last frame's.
-        BABYLON.Vector3.TransformCoordinatesToRef(
-          this._localHeadTop,
-          pNode.computeWorldMatrix(true),
-          this.scratchPlayer
-        );
+  private renderStrands(band: BandTube, len: number): void {
+    const P = band.path;
+    const n = band.points;
+    for (let s = 0; s < this.strands.length; s++) {
+      const strand = this.strands[s];
+      const on = this.strandAlpha[s] > 0.01;
+      strand.mesh.setEnabled(on);
+      if (!on) continue;
+      const SP = strand.path;
+      const phase0 = (s * TAU) / MAX_STRANDS;
+      for (let i = 0; i < n; i++) {
+        const t = i / (n - 1);
+        const i0 = i > 0 ? i - 1 : i;
+        const i1 = i < n - 1 ? i + 1 : i;
+        let tx = P[i1 * 3] - P[i0 * 3];
+        let ty = P[i1 * 3 + 1] - P[i0 * 3 + 1];
+        const tl = Math.sqrt(tx * tx + ty * ty) || 1;
+        tx /= tl;
+        ty /= tl;
+        const ang = phase0 + t * len * B.STRAND_TWIST * TAU;
+        const off = B.STRAND_OFFSET * Math.sin(Math.PI * Math.min(1, t * 6)) * this.strandAlpha[s];
+        const c = Math.cos(ang) * off;
+        SP[i * 3] = P[i * 3] - ty * c;
+        SP[i * 3 + 1] = P[i * 3 + 1] + tx * c;
+        SP[i * 3 + 2] = P[i * 3 + 2] + Math.sin(ang) * off;
+        strand.radii[i] = B.STRAND_R;
+      }
+      strand.commit();
+    }
+  }
+
+  /** Position along the band path at t (0 anchor .. 1 cocoon), written into out; returns tangent angle. */
+  private along(band: BandTube, t: number, out: BABYLON.Vector3): number {
+    const n = band.points;
+    const f = clamp01(t) * (n - 1);
+    const i = Math.min(n - 2, Math.floor(f));
+    const r = f - i;
+    const P = band.path;
+    out.set(
+      P[i * 3] + (P[i * 3 + 3] - P[i * 3]) * r,
+      P[i * 3 + 1] + (P[i * 3 + 4] - P[i * 3 + 1]) * r,
+      P[i * 3 + 2] + (P[i * 3 + 5] - P[i * 3 + 2]) * r - 0.05
+    );
+    return Math.atan2(P[i * 3 + 4] - P[i * 3 + 1], P[i * 3 + 3] - P[i * 3]);
+  }
+
+  private renderGlyphs(band: BandTube, rm: boolean): void {
+    // GATHER knots crawl anchor → cocoon (one every 0.5 s, each over 0.6 s).
+    const gathering = this.gatherT >= 0 && this.gatherT <= this.gatherDur;
+    for (let i = 0; i < this.knots.length; i++) {
+      const k = this.knots[i];
+      if (!gathering) {
+        k.mesh.setEnabled(false);
+        continue;
+      }
+      let t: number;
+      let alphaK: number;
+      if (rm) {
+        // Reduced motion: knots fill in place from the anchor end (opacity fill).
+        t = (i + 0.5) / this.knots.length;
+        alphaK = clamp01((this.gatherT - i * B.KNOT_SPACING) / B.KNOT_TRAVEL);
       } else {
-        const px = pTrans.prevX + (pTrans.x - pTrans.prevX) * alpha;
-        const py = pTrans.prevY + (pTrans.y - pTrans.prevY) * alpha;
-        this.scratchPlayer.set(px, py, 0);
+        // Knot slot i carries knots i, i + POOL, ... in turn.
+        const cycle = B.KNOT_SPACING * this.knots.length;
+        const local = (this.gatherT - i * B.KNOT_SPACING) % cycle;
+        const started = this.gatherT >= i * B.KNOT_SPACING;
+        t = local / B.KNOT_TRAVEL;
+        alphaK = started && t <= 1 ? Math.min(1, t * 6, (1 - t) * 6) : 0;
       }
-
-      const wNode = this.context.visualQuery.getTransformNode(
-        this.context.refs.weaver
-      ) as BABYLON.Mesh | null;
-      if (wNode) {
-        const radius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-        const rot = wNode.rotationQuaternion || BABYLON.Quaternion.FromEulerVector(wNode.rotation);
-        const tip = getWeaverStingerTip(
-          wNode.position.x,
-          wNode.position.y,
-          wNode.position.z,
-          rot.x,
-          rot.y,
-          rot.z,
-          rot.w,
-          radius,
-          1.0
-        );
-        this.scratchAnchor.copyFrom(tip);
-      } else {
-        this.scratchAnchor.set(tether.anchorX, tether.anchorY, tether.anchorZ);
+      k.mesh.setEnabled(alphaK > 0.01);
+      if (alphaK <= 0.01) continue;
+      k.mesh.rotation.z = this.along(band, t, k.mesh.position);
+      k.q.alphas.set(alphaK, 0.9 * alphaK);
+    }
+    if (this.grip) {
+      this.grip.mesh.setEnabled(gathering);
+      if (gathering) {
+        this.grip.mesh.position.set(this.player.x, this.player.y + ARENA_CONFIG.ENTITY.PLAYER_HEIGHT * 0.9, this.player.z - 0.1);
+        this.grip.q.alphas.set(1, 0.9);
       }
-
-      const tension = Math.max(0, Math.min(1.0, tether.tension));
-      const reelConfig = GAMEPLAY_TUNING.REEL;
-      const isSweetSpot =
-        tension >= reelConfig.SWEET_SPOT_MIN && tension <= reelConfig.SWEET_SPOT_MAX;
-
-      const timeMs = performance.now();
-      const frequency = VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_FREQ;
-      const vibPhase = timeMs * frequency;
-
-      let vibAmp = 0;
-      if (tension >= 0.95) {
-        vibAmp = (tension - 1.0) * VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_AMP * VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_HIGH_TENSION_MULT;
-      } else if (tension > VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_THRESHOLD) {
-        vibAmp =
-          (tension - VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_THRESHOLD) *
-          VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_AMP;
-      }
-
-      const vibOffset = Math.sin(vibPhase * (tension >= 0.95 ? VISUAL_JUICE_CONFIG.TETHER_ROPE.TENSION_VIB_HIGH_TENSION_FREQ_MULT : 1.0)) * vibAmp;
-
-      const midX = (this.scratchAnchor.x + this.scratchPlayer.x) * 0.5;
-      const midY = (this.scratchAnchor.y + this.scratchPlayer.y) * 0.5;
-
-      let MathSag = this.MAX_SAG * (1.0 - Math.min(1.0, tension)) + vibOffset;
-      if (tension < 0.4) {
-        MathSag *= VISUAL_JUICE_CONFIG.TETHER_ROPE.SAG_LOW_TENSION_MULT;
-      } else if (isSweetSpot) {
-        MathSag *= VISUAL_JUICE_CONFIG.TETHER_ROPE.SAG_SWEET_SPOT_MULT;
-      }
-
-      if (tether.reelVelocity < 0) {
-        MathSag *= Math.max(VISUAL_JUICE_CONFIG.TETHER_ROPE.SAG_REEL_IN_MIN, 1.0 - Math.abs(tether.reelVelocity) / reelConfig.IN_SPEED);
-      } else if (tether.reelVelocity > 0) {
-        MathSag *= 1.0 + (tether.reelVelocity / reelConfig.OUT_SPEED) * VISUAL_JUICE_CONFIG.TETHER_ROPE.SAG_REEL_OUT_MULT;
-      }
-
-      this.scratchCtrl.set(midX, midY - MathSag, VISUAL_JUICE_CONFIG.TETHER_ROPE.BEZIER_DEPTH);
-
-      let reelPhaseOffset = 0;
-      if (tether.reelVelocity !== 0) {
-        reelPhaseOffset = timeMs * 0.02 * Math.sign(tether.reelVelocity);
-      }
-
-      for (let i = 0; i <= this.SEGMENTS; i++) {
-        const t = i / this.SEGMENTS;
-        const t1 = 1 - t;
-        const pt = this.points[i];
-        pt.x =
-          t1 * t1 * this.scratchAnchor.x +
-          2 * t1 * t * this.scratchCtrl.x +
-          t * t * this.scratchPlayer.x;
-        pt.y =
-          t1 * t1 * this.scratchAnchor.y +
-          2 * t1 * t * this.scratchCtrl.y +
-          t * t * this.scratchPlayer.y;
-        pt.z =
-          t1 * t1 * this.scratchAnchor.z +
-          2 * t1 * t * this.scratchCtrl.z +
-          t * t * this.scratchPlayer.z;
-
-        const baseWave = Math.sin(
-          (i / this.SEGMENTS) * Math.PI * VISUAL_JUICE_CONFIG.TETHER_ROPE.WAVINESS_STRETCH +
-            timeMs * VISUAL_JUICE_CONFIG.TETHER_ROPE.WAVINESS_FREQ +
-            reelPhaseOffset
-        );
-
-        let waveAmp = VISUAL_JUICE_CONFIG.TETHER_ROPE.WAVINESS_AMP;
-        if (tension < 0.4) {
-          waveAmp *= VISUAL_JUICE_CONFIG.TETHER_ROPE.WAVE_LOW_TENSION_MULT;
-        } else if (isSweetSpot) {
-          waveAmp *= VISUAL_JUICE_CONFIG.TETHER_ROPE.WAVE_SWEET_SPOT_MULT;
-        } else if (tension >= 0.95) {
-          waveAmp *= VISUAL_JUICE_CONFIG.TETHER_ROPE.WAVE_HIGH_TENSION_MULT;
-          pt.x += (Math.random() - 0.5) * 0.08;
-          pt.y += (Math.random() - 0.5) * 0.08;
-        }
-
-        pt.z += baseWave * waveAmp;
-      }
-
-      let radius = this.BASE_RADIUS + Math.min(1.0, tension) * (this.MAX_RADIUS - this.BASE_RADIUS);
-      if (tension < 0.4) {
-        radius *= VISUAL_JUICE_CONFIG.TETHER_ROPE.RADIUS_LOW_TENSION_MULT;
-      } else if (isSweetSpot) {
-        const pulse = Math.sin(timeMs * VISUAL_JUICE_CONFIG.TETHER_ROPE.RADIUS_PULSE_FREQ) * VISUAL_JUICE_CONFIG.TETHER_ROPE.RADIUS_PULSE_AMP;
-        radius = this.MAX_RADIUS * VISUAL_JUICE_CONFIG.TETHER_ROPE.RADIUS_SWEET_SPOT_MULT + pulse;
-      }
-
-      this.tetherMesh = BABYLON.MeshBuilder.CreateTube("tetherTube", {
-        path: this.points,
-        radius: radius,
-        tessellation: 8,
-        cap: BABYLON.Mesh.NO_CAP,
-        instance: this.tetherMesh
-      });
-    } else {
-      this.tetherMesh.setEnabled(false);
-
-      if (this.snapTimer >= this.maxSnapDuration) {
-        this.tetherMeshAnchor.setEnabled(false);
-        this.tetherMeshPlayer.setEnabled(false);
-        return;
-      }
-
-      this.tetherMeshAnchor.setEnabled(true);
-      this.tetherMeshPlayer.setEnabled(true);
-
-      const T = this.snapTimer / this.maxSnapDuration;
-
-      if (pNode) {
-        const height = ARENA_CONFIG.ENTITY.PLAYER_HEIGHT;
-        const localHeadTop = new BABYLON.Vector3(0, height / 2, 0);
-        BABYLON.Vector3.TransformCoordinatesToRef(
-          localHeadTop,
-          pNode.getWorldMatrix(),
-          this.scratchPlayer
-        );
-      } else {
-        const px = pTrans.prevX + (pTrans.x - pTrans.prevX) * alpha;
-        const py = pTrans.prevY + (pTrans.y - pTrans.prevY) * alpha;
-        this.scratchPlayer.set(px, py, 0);
-      }
-
-      const wNode = this.context.visualQuery.getTransformNode(
-        this.context.refs.weaver
-      ) as BABYLON.Mesh | null;
-      if (wNode) {
-        const radius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-        const rot = wNode.rotationQuaternion || BABYLON.Quaternion.FromEulerVector(wNode.rotation);
-        const tip = getWeaverStingerTip(
-          wNode.position.x,
-          wNode.position.y,
-          wNode.position.z,
-          rot.x,
-          rot.y,
-          rot.z,
-          rot.w,
-          radius,
-          1.0
-        );
-        this.scratchAnchor.copyFrom(tip);
-      } else {
-        this.scratchAnchor.set(tether.anchorX, tether.anchorY, tether.anchorZ);
-      }
-
-      const midX = (this.scratchAnchor.x + this.scratchPlayer.x) * 0.5;
-      const midY = (this.scratchAnchor.y + this.scratchPlayer.y) * 0.5;
-      const MathSag = this.MAX_SAG * (1.0 - tether.tension);
-      this.scratchCtrl.set(midX, midY - MathSag, VISUAL_JUICE_CONFIG.TETHER_ROPE.BEZIER_DEPTH);
-
-      const maxAnchorT = (1 - T) * 0.5;
-      const whipOffset = Math.sin(T * Math.PI * 5) * (1 - T) * 1.8;
-
-      for (let i = 0; i <= 12; i++) {
-        const subT = (i / 12) * maxAnchorT;
-        const t1 = 1 - subT;
-        const pt = this.pointsAnchor[i];
-        pt.x =
-          t1 * t1 * this.scratchAnchor.x +
-          2 * t1 * subT * this.scratchCtrl.x +
-          subT * subT * this.scratchPlayer.x;
-        pt.y =
-          t1 * t1 * this.scratchAnchor.y +
-          2 * t1 * subT * this.scratchCtrl.y +
-          subT * subT * this.scratchPlayer.y;
-        pt.z =
-          t1 * t1 * this.scratchAnchor.z +
-          2 * t1 * subT * this.scratchCtrl.z +
-          subT * subT * this.scratchPlayer.z;
-
-        const endWeight = i / 12;
-        pt.x += whipOffset * endWeight;
-        pt.y += Math.abs(whipOffset) * 0.4 * endWeight;
-      }
-
-      const minPlayerT = 0.5 + T * 0.5;
-      const playerWhip = Math.sin(T * Math.PI * 5 + Math.PI) * (1 - T) * 1.8;
-      const gravityDrop = T * T * -9.81 * 0.8;
-
-      for (let i = 0; i <= 12; i++) {
-        const subT = minPlayerT + (i / 12) * (1.0 - minPlayerT);
-        const t1 = 1 - subT;
-        const pt = this.pointsPlayer[i];
-        pt.x =
-          t1 * t1 * this.scratchAnchor.x +
-          2 * t1 * subT * this.scratchCtrl.x +
-          subT * subT * this.scratchPlayer.x;
-        pt.y =
-          t1 * t1 * this.scratchAnchor.y +
-          2 * t1 * subT * this.scratchCtrl.y +
-          subT * subT * this.scratchPlayer.y;
-        pt.z =
-          t1 * t1 * this.scratchAnchor.z +
-          2 * t1 * subT * this.scratchCtrl.z +
-          subT * subT * this.scratchPlayer.z;
-
-        const endWeight = 1.0 - i / 12;
-        pt.x += playerWhip * endWeight;
-        pt.y += (playerWhip * 0.4 + gravityDrop) * endWeight;
-      }
-
-      const radius = this.BASE_RADIUS * (1 - T);
-      if (radius > 0.01) {
-        this.tetherMeshAnchor = BABYLON.MeshBuilder.CreateTube("tetherTubeAnchor", {
-          path: this.pointsAnchor,
-          radius: radius,
-          tessellation: 8,
-          cap: BABYLON.Mesh.NO_CAP,
-          instance: this.tetherMeshAnchor
-        });
-        this.tetherMeshPlayer = BABYLON.MeshBuilder.CreateTube("tetherTubePlayer", {
-          path: this.pointsPlayer,
-          radius: radius,
-          tessellation: 8,
-          cap: BABYLON.Mesh.NO_CAP,
-          instance: this.tetherMeshPlayer
-        });
-      } else {
-        this.tetherMeshAnchor.setEnabled(false);
-        this.tetherMeshPlayer.setEnabled(false);
+    }
+    if (this.frayKnot) {
+      const on = this.frayT >= 0;
+      this.frayKnot.mesh.setEnabled(on);
+      if (on) {
+        this.frayKnot.mesh.rotation.z = this.along(band, 0.9, this.frayKnot.mesh.position);
+        const fa = 1 - this.frayT / B.FRAY_KNOT_TIME;
+        this.frayKnot.q.alphas.set(fa, 0.9 * fa);
       }
     }
   }
 
+  private hideGlyphs(): void {
+    for (let i = 0; i < this.knots.length; i++) this.knots[i].mesh.setEnabled(false);
+    this.grip?.mesh.setEnabled(false);
+    this.frayKnot?.mesh.setEnabled(false);
+  }
+
+  /** Legacy release: the two halves whip back and fade (deterministic, sim time). */
+  private renderSnap(): void {
+    const A = this.snapA;
+    const Bt = this.snapB;
+    if (!A || !Bt) return;
+    const on = this.snapT >= 0;
+    A.mesh.setEnabled(on);
+    Bt.mesh.setEnabled(on);
+    if (!on) return;
+    const T = this.snapT / B.SNAP_TIME;
+    const ax = this.anchor.x, ay = this.anchor.y, az = this.anchor.z;
+    const px = this.player.x, py = this.player.y, pz = this.player.z;
+    const whip = Math.sin(T * Math.PI * 5) * (1 - T) * 1.8;
+    const reachA = (1 - T) * 0.5;
+    const reachB = 0.5 + T * 0.5;
+    const r = this.radius * (1 - T);
+    for (let i = 0; i < SNAP_POINTS; i++) {
+      const w = i / (SNAP_POINTS - 1);
+      const ta = w * reachA;
+      A.path[i * 3] = ax + (px - ax) * ta + whip * w;
+      A.path[i * 3 + 1] = ay + (py - ay) * ta + Math.abs(whip) * 0.4 * w;
+      A.path[i * 3 + 2] = az + (pz - az) * ta;
+      A.radii[i] = r;
+      const tb = reachB + w * (1 - reachB);
+      const e = 1 - w;
+      Bt.path[i * 3] = ax + (px - ax) * tb - whip * e;
+      Bt.path[i * 3 + 1] = ay + (py - ay) * tb + (-whip * 0.4 - T * T * 7.8) * e;
+      Bt.path[i * 3 + 2] = az + (pz - az) * tb;
+      Bt.radii[i] = r;
+    }
+    A.commit();
+    Bt.commit();
+  }
+
   public dispose(): void {
-    if (this.tetherMesh) this.tetherMesh.dispose();
-    if (this.tetherMeshAnchor) this.tetherMeshAnchor.dispose();
-    if (this.tetherMeshPlayer) this.tetherMeshPlayer.dispose();
-    if (this.tetherMat) this.tetherMat.dispose();
+    this.subs.clear();
+    this.band?.mesh.dispose();
+    for (let i = 0; i < this.strands.length; i++) this.strands[i].mesh.dispose();
+    this.snapA?.mesh.dispose();
+    this.snapB?.mesh.dispose();
+    for (let i = 0; i < this.knots.length; i++) this.knots[i].mesh.dispose();
+    this.grip?.mesh.dispose();
+    this.frayKnot?.mesh.dispose();
+    this.mat?.dispose();
+    this.strandMat?.dispose();
+    this.strandTex?.dispose();
   }
 }
