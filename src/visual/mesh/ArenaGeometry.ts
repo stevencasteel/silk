@@ -239,9 +239,11 @@ export class ArenaGeometry {
     farMat.specularColor = BABYLON.Color3.Black();
     farMat.diffuseColor = BABYLON.Color3.Black();
     if (t13) {
-      farMat.emissiveTexture = t13.texture as BABYLON.Texture;
+      // Unlit: output = diffuseColor × diffuseTexture (a true tint). An
+      // emissiveTexture would be ADDED to emissiveColor and wash out.
+      farMat.diffuseTexture = t13.texture as BABYLON.Texture;
       const gain = 1 / Math.max(0.05, t13.meanLinearLuma);
-      palLinearScaled("FAR_WALL", gain * 1.6, farMat.emissiveColor);
+      palLinearScaled("FAR_WALL", gain * 1.6, farMat.diffuseColor);
       ArenaGeometry.worldUVs(far, farW, H * 1.2, farW, farW * 2);
       this.scrollTex(t13, farW * 2, L.FAR_PARALLAX);
     } else {

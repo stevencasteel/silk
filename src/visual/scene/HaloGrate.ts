@@ -94,9 +94,13 @@ export class HaloGrate {
     mesh.position.set(0, 0, z);
     const mat = new BABYLON.StandardMaterial(`${name}_mat`, this.scene);
     mat.disableLighting = true;
+    // StandardMaterial ADDS emissiveTexture to emissiveColor: keep the colour
+    // black and drive intensity through the texture level, or the amber
+    // gradient washes out to grey-white.
+    tex.level = HALO.EMISSIVE;
     mat.emissiveTexture = tex;
     mat.opacityTexture = tex;
-    mat.emissiveColor = new BABYLON.Color3(HALO.EMISSIVE, HALO.EMISSIVE, HALO.EMISSIVE);
+    mat.emissiveColor = BABYLON.Color3.Black();
     mat.diffuseColor = BABYLON.Color3.Black();
     mat.specularColor = BABYLON.Color3.Black();
     mat.disableDepthWrite = true;
@@ -227,10 +231,10 @@ export class HaloGrate {
     }
     const base = this.dim * this.power;
     const sod = HALO.EMISSIVE * this.phaseLevel * base;
-    this.sodium.emissiveColor.set(sod, sod, sod);
+    if (this.sodium.emissiveTexture) this.sodium.emissiveTexture.level = sod;
     this.sodium.alpha = 1 - this.ox;
     const oxI = HALO.P3_EMISSIVE * base;
-    this.oxblood.emissiveColor.set(oxI, oxI, oxI);
+    if (this.oxblood.emissiveTexture) this.oxblood.emissiveTexture.level = oxI;
     this.oxblood.alpha = this.ox;
     if (spin) {
       // Rotation only (never a strobe): 0.1 rev/s ≪ PULSE_MAX_HZ.
