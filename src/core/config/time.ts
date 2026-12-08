@@ -51,3 +51,19 @@ export const PHOTOSENSITIVITY = { FLASH_MIN_INTERVAL_MS: 333, LUMA_SWINGS_PER_SE
  * screen area ≥ 5%"): the screen-area floor below which a rim is not counted.
  */
 export const FLASH_COUNTED_RIM_MIN_AREA = 0.05;
+
+/**
+ * Play-frame camera (04 §3.1, 02 §6): FOVMODE_HORIZONTAL_FIXED so the 28.4 u
+ * play width plus a 0.8 u margin each side always fits the frame width; taller
+ * frames see more shaft, never less width. Frames wider than MAX_ASPECT (no
+ * portrait frame yet) keep the MAX_ASPECT height and show extra side wall.
+ */
+export const CAMERA_FRAME = {
+  PLAY_WIDTH: 28.4, MARGIN: 0.8, Z: -38, MAX_ASPECT: 0.5625,
+  /** Scroll follow (from today's camera, kept): comfort band and recentre speed. */
+  FOLLOW_MIN_STEP: 12.0, RECENTRE_RATE: 5.0, WEAVER_LOOK_UP_START: 10.0, WEAVER_LOOK_UP_GAIN: 0.3, WEAVER_LOOK_UP_MAX: 6.0,
+  /** Cinematic push easing for the directive (CameraDirective.pushTargetX / pushZ). */
+  PUSH_TAU: 0.35,
+  /** Shaft half-width the push target is clamped to so the frame stays inside the walls. */
+  PUSH_X_CLAMP: 6.0,
+} as const;

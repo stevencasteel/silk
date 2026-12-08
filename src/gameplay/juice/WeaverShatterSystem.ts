@@ -1,457 +1,312 @@
-import { ISystem } from "../../contracts/ISystem";
-import { SystemPhase } from "../../contracts/SystemPhase";
-import { SystemContext } from "../../core/engine/SystemContext";
-import { GameEvent } from "../../core/events/GameEvents";
-import {
-  ARENA_CONFIG,
-  CANONICAL_UNITS,
-  VISUAL_JUICE_CONFIG,
-  POST_PROCESSING_PRESETS
-} from "../../core/engine/ArenaConfig";
 import * as BABYLON from "@babylonjs/core";
+import type { ISystem } from "../../contracts/ISystem";
+import { SystemPhase, InitPhase } from "../../contracts/SystemPhase";
+import type { SystemContext } from "../../core/engine/SystemContext";
+import { GameEvent } from "../../core/events/GameEvents";
+import { ARENA_CONFIG } from "../../core/engine/ArenaConfig";
+import { palLinear, palLinearScaled } from "../../core/engine/Palette";
+import { ACTOR_MATERIALS } from "../../core/config/actors";
+import { rng } from "../../core/utils/SeededRng";
+import { SubscriptionTracker } from "../../core/utils/EngineUtils";
+import { markGlow } from "../../visual/meshMeta";
 
-interface ActiveDebris {
-  mesh: BABYLON.Mesh;
-  body: BABYLON.PhysicsBody | null;
-  velocity: BABYLON.Vector3;
-  angularVelocity: BABYLON.Vector3;
-  lifeRemaining: number;
+/** 02 §11.4: 20 shell triangles + 8 core tetrahedra. */
+const TRI_COUNT = 20;
+const TET_COUNT = 8;
+const SHARD = {
+  GRAVITY: -14,
+  LIFE: 2.5,
+  FADE: 0.8,
+  TRI_SIZE: 1.5,
+  TET_SIZE: 1.1,
+  BURST_SPEED: [7, 15] as const,
+  ARC_SPEED: [14, 24] as const,
+  SPIN: 9,
+  DRAG: 0.6,
+} as const;
+
+interface ShardSet {
+  count: number;
+  matrices: Float32Array;
+  outer: BABYLON.Mesh | null;
+  inner: BABYLON.Mesh | null;
+  px: Float32Array;
+  py: Float32Array;
+  pz: Float32Array;
+  vx: Float32Array;
+  vy: Float32Array;
+  vz: Float32Array;
+  rx: Float32Array;
+  ry: Float32Array;
+  rz: Float32Array;
+  wx: Float32Array;
+  wy: Float32Array;
+  wz: Float32Array;
+  size: Float32Array;
 }
 
-interface PrebuiltDebris {
-  mesh: BABYLON.Mesh;
-  centroid: BABYLON.Vector3;
-  outward: BABYLON.Vector3;
-  initialScale: BABYLON.Vector3;
-  speedMult: number;
-  lifeMult: number;
+function makeSet(count: number): ShardSet {
+  const f = () => new Float32Array(count);
+  return {
+    count: 0,
+    matrices: new Float32Array(count * 16),
+    outer: null,
+    inner: null,
+    px: f(),
+    py: f(),
+    pz: f(),
+    vx: f(),
+    vy: f(),
+    vz: f(),
+    rx: f(),
+    ry: f(),
+    rz: f(),
+    wx: f(),
+    wy: f(),
+    wz: f(),
+    size: f(),
+  };
 }
 
+/**
+ * The Weaver's death shatter (02 §11.4, 05 §7.9, TD4). Triggered by the
+ * CinematicDirector at the shatter beat; never by WEAVER_DIED directly.
+ *
+ * - Shell shards are open triangles with the two-sided WEAVER_SHARD look:
+ *   CHITIN outside, BROOD × 3.0 on the back faces, so every tumble flashes
+ *   the brood light inside the shell. Core shards are chitin tetrahedra with
+ *   a BROOD ember.
+ * - Thin-instanced (4 draw calls for 28 shards); one shared matrix buffer per
+ *   set feeds the outer and inner meshes. Sim time (freezes, slows).
+ * - Modes: BURST (radial, on screen at the boss) and ARC_UP (03 §6.4: the
+ *   body fell past the cocoon; shards arc up into view from the bottom edge).
+ * - Reduced motion: half the shards. No allocation per frame.
+ */
 export class WeaverShatterSystem implements ISystem {
   readonly phase = SystemPhase.RenderSync;
+  readonly initPhase = InitPhase.Gameplay;
+  readonly timeDomain = "sim" as const;
 
-  private activeDebrisList: ActiveDebris[] = [];
-  private pooledDebris: PrebuiltDebris[] = [];
-  private debrisMat: BABYLON.PBRMaterial | null = null;
-  private unsubscribes: (() => void)[] = [];
+  private readonly tri = makeSet(TRI_COUNT);
+  private readonly tet = makeSet(TET_COUNT);
+  private age = 0;
+  private active = false;
+  private readonly rand = rng("vfx.shatter");
+  private readonly tracker = new SubscriptionTracker();
+  private readonly mats: BABYLON.Material[] = [];
+  private readonly _s = new BABYLON.Vector3();
+  private readonly _t = new BABYLON.Vector3();
+  private readonly _q = new BABYLON.Quaternion();
+  private readonly _m = new BABYLON.Matrix();
 
-  constructor(private context: SystemContext) {}
+  constructor(private readonly context: SystemContext) {}
 
   public init(): void {
     const scene = this.context.visualQuery.getScene();
     if (!scene) return;
 
-    this.debrisMat = new BABYLON.PBRMaterial("debrisMat", scene);
-    this.debrisMat.albedoColor = new BABYLON.Color3(0.1, 0.1, 0.15);
-    this.debrisMat.emissiveColor = new BABYLON.Color3(0.9, 0.1, 0.1);
-    this.debrisMat.emissiveIntensity = 3.5;
-    this.debrisMat.metallic = 0.8;
-    this.debrisMat.roughness = 0.4;
+    const spec = ACTOR_MATERIALS.WEAVER_SHARD;
+    const outer = new BABYLON.PBRMaterial("weaverShardOuterMat", scene);
+    palLinear(spec.outside, outer.albedoColor);
+    outer.metallic = 0;
+    outer.roughness = 0.35;
+    outer.clearCoat.isEnabled = true;
+    outer.clearCoat.intensity = 0.8;
+    outer.backFaceCulling = true;
+    const inner = new BABYLON.StandardMaterial("weaverShardInnerMat", scene);
+    inner.disableLighting = true;
+    palLinearScaled(spec.inside, spec.insideEmissive, inner.emissiveColor);
+    palLinear("VOID", inner.diffuseColor);
+    inner.backFaceCulling = true;
+    const coreOuter = new BABYLON.PBRMaterial("weaverShardCoreMat", scene);
+    palLinear(spec.outside, coreOuter.albedoColor);
+    palLinearScaled(spec.inside, 0.6, coreOuter.emissiveColor);
+    coreOuter.metallic = 0;
+    coreOuter.roughness = 0.45;
+    this.mats.push(outer, inner, coreOuter);
 
-    this.prebuildDebrisPool(scene);
+    // Shell triangle (open): outer faces +z, inner = reversed winding.
+    const s = SHARD.TRI_SIZE;
+    const triPos = [0, s * 0.58, 0, -s * 0.5, -s * 0.29, 0, s * 0.5, -s * 0.29, 0];
+    this.tri.outer = this.buildMesh("weaverShardTri", triPos, [0, 1, 2], outer, scene, this.tri.matrices, TRI_COUNT);
+    this.tri.inner = this.buildMesh("weaverShardTriIn", triPos, [0, 2, 1], inner, scene, this.tri.matrices, TRI_COUNT);
+    markGlow(this.tri.inner, 0.8);
 
-    this.unsubscribes.push(
-      this.context.broker.subscribe(GameEvent.WEAVER_DIED, () => {
-        const weaverNode = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
-        if (weaverNode) {
-          this.spawnDeathDebris(weaverNode.position);
-          weaverNode.setEnabled(false);
-        }
-      })
-    );
+    // Core tetrahedron (regular, closed).
+    const k = SHARD.TET_SIZE * 0.5;
+    const tetPos = [k, k, k, -k, -k, k, -k, k, -k, k, -k, -k];
+    const tetIdx = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3];
+    this.tet.outer = this.buildMesh("weaverShardTet", tetPos, tetIdx, coreOuter, scene, this.tet.matrices, TET_COUNT);
+    markGlow(this.tet.outer, 0.4);
 
-    this.unsubscribes.push(
+    this.tracker.add(
       this.context.broker.subscribe(GameEvent.GAME_RESET, () => {
-        this.clearDebris();
-        const weaverNode = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
-        if (weaverNode) {
-          weaverNode.setEnabled(true);
-        }
+        this.clear();
+        this.showWeaver(true);
       })
     );
   }
 
-  private prebuildDebrisPool(scene: BABYLON.Scene): void {
-    const radius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
-    const proxyShell = BABYLON.MeshBuilder.CreateIcoSphere(
-      "shellProxy",
-      { radius: radius * 1.05, subdivisions: 0 },
-      scene
-    );
-
-    const positions = proxyShell.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-    if (positions) {
-      const rLimit = radius * 1.05;
-      for (let i = 0; i < positions.length; i += 3) {
-        const x = positions[i];
-        const y = positions[i + 1];
-        const z = positions[i + 2];
-        if (y < 0) {
-          const r_sphere = Math.sqrt(Math.max(0, rLimit * rLimit - y * y));
-          if (r_sphere > 0.001) {
-            const r_cone = rLimit * (1.0 + y / rLimit);
-            const scaleFactor = r_cone / r_sphere;
-            positions[i] = x * scaleFactor;
-            positions[i + 2] = z * scaleFactor;
-          } else {
-            positions[i] = 0;
-            positions[i + 2] = 0;
-          }
-        }
-      }
-      proxyShell.setVerticesData(BABYLON.VertexBuffer.PositionKind, positions);
-    }
-    const shellPos = proxyShell.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-    const shellInd = proxyShell.getIndices();
-
-    if (shellPos && shellInd) {
-      for (let i = 0; i < shellInd.length; i += 3) {
-        const i1 = shellInd[i],
-          i2 = shellInd[i + 1],
-          i3 = shellInd[i + 2];
-        const p1 = new BABYLON.Vector3(
-          shellPos[i1 * 3],
-          shellPos[i1 * 3 + 1],
-          shellPos[i1 * 3 + 2]
-        );
-        const p2 = new BABYLON.Vector3(
-          shellPos[i2 * 3],
-          shellPos[i2 * 3 + 1],
-          shellPos[i2 * 3 + 2]
-        );
-        const p3 = new BABYLON.Vector3(
-          shellPos[i3 * 3],
-          shellPos[i3 * 3 + 1],
-          shellPos[i3 * 3 + 2]
-        );
-        const centroid = p1
-          .add(p2)
-          .add(p3)
-          .scale(1 / 3);
-        const outward = centroid.clone().normalize();
-
-        const customMesh = new BABYLON.Mesh("shard_pooled_" + i, scene);
-        const vertexData = new BABYLON.VertexData();
-        vertexData.positions = [
-          p1.x - centroid.x,
-          p1.y - centroid.y,
-          p1.z - centroid.z,
-          p2.x - centroid.x,
-          p2.y - centroid.y,
-          p2.z - centroid.z,
-          p3.x - centroid.x,
-          p3.y - centroid.y,
-          p3.z - centroid.z
-        ];
-        vertexData.indices = [0, 1, 2];
-
-        vertexData.applyToMesh(customMesh);
-        customMesh.convertToFlatShadedMesh();
-        customMesh.setEnabled(false);
-
-        this.pooledDebris.push({
-          mesh: customMesh,
-          centroid,
-          outward,
-          initialScale: new BABYLON.Vector3(1.0, 1.0, 1.0),
-          speedMult: 1.5,
-          lifeMult: 0.8 + Math.random() * 0.4
-        });
-      }
-    }
-    proxyShell.dispose();
-
-    const coreRadius = ARENA_CONFIG.ENTITY.WEAVER_RADIUS * 0.75;
-    const directions = [
-      [-1, -1, -1],
-      [1, -1, -1],
-      [-1, 1, -1],
-      [1, 1, -1],
-      [-1, -1, 1],
-      [1, -1, 1],
-      [-1, 1, 1],
-      [1, 1, 1]
-    ];
-
-    for (let b = 0; b < directions.length; b++) {
-      const dirX = directions[b][0];
-      const dirY = directions[b][1];
-      const dirZ = directions[b][2];
-
-      const v0 = new BABYLON.Vector3(0, 0, 0);
-      const v1 = new BABYLON.Vector3(dirX * coreRadius, 0, 0);
-      const v2 = new BABYLON.Vector3(0, dirY * coreRadius, 0);
-      const v3 = new BABYLON.Vector3(0, 0, dirZ * coreRadius);
-
-      const centroid = v0
-        .add(v1)
-        .add(v2)
-        .add(v3)
-        .scale(1 / 4);
-      const outward = centroid.clone().normalize();
-
-      const localV0 = v0.subtract(centroid);
-      const localV1 = v1.subtract(centroid);
-      const localV2 = v2.subtract(centroid);
-      const localV3 = v3.subtract(centroid);
-
-      const localPositions = [
-        localV0.x,
-        localV0.y,
-        localV0.z,
-        localV1.x,
-        localV1.y,
-        localV1.z,
-        localV2.x,
-        localV2.y,
-        localV2.z,
-        localV3.x,
-        localV3.y,
-        localV3.z
-      ];
-
-      const vertices = [localV0, localV1, localV2, localV3];
-      const faces = [
-        [0, 1, 2],
-        [0, 2, 3],
-        [0, 3, 1],
-        [1, 3, 2]
-      ];
-
-      const localIndices: number[] = [];
-      const localCentroid = localV0
-        .add(localV1)
-        .add(localV2)
-        .add(localV3)
-        .scale(1 / 4);
-
-      for (let f = 0; f < faces.length; f++) {
-        const idxA = faces[f][0];
-        const idxB = faces[f][1];
-        const idxC = faces[f][2];
-        const a = vertices[idxA];
-        const b = vertices[idxB];
-        const c = vertices[idxC];
-
-        const ab = b.subtract(a);
-        const ac = c.subtract(a);
-        const faceNormal = BABYLON.Vector3.Cross(ab, ac).normalize();
-
-        const faceCenter = a
-          .add(b)
-          .add(c)
-          .scale(1 / 3);
-        const toFace = faceCenter.subtract(localCentroid);
-
-        if (BABYLON.Vector3.Dot(faceNormal, toFace) < 0) {
-          localIndices.push(idxA, idxC, idxB);
-        } else {
-          localIndices.push(idxA, idxB, idxC);
-        }
-      }
-
-      const customMesh = new BABYLON.Mesh("core_shard_pooled_" + b, scene);
-      const vertexData = new BABYLON.VertexData();
-      vertexData.positions = localPositions;
-      vertexData.indices = localIndices;
-
-      const computedNormals: number[] = [];
-      BABYLON.VertexData.ComputeNormals(localPositions, localIndices, computedNormals);
-      vertexData.normals = computedNormals;
-      vertexData.applyToMesh(customMesh);
-      customMesh.convertToFlatShadedMesh();
-      customMesh.setEnabled(false);
-
-      this.pooledDebris.push({
-        mesh: customMesh,
-        centroid,
-        outward,
-        initialScale: new BABYLON.Vector3(1.0, 1.0, 1.0),
-        speedMult: 0.8,
-        lifeMult: 0.9 + Math.random() * 0.3
-      });
-    }
+  private buildMesh(
+    name: string,
+    positions: number[],
+    indices: number[],
+    mat: BABYLON.Material,
+    scene: BABYLON.Scene,
+    matrices: Float32Array,
+    cap: number
+  ): BABYLON.Mesh {
+    const mesh = new BABYLON.Mesh(name, scene);
+    const vd = new BABYLON.VertexData();
+    vd.positions = positions;
+    vd.indices = indices;
+    const normals: number[] = [];
+    BABYLON.VertexData.ComputeNormals(positions, indices, normals);
+    vd.normals = normals;
+    vd.applyToMesh(mesh, false);
+    mesh.convertToFlatShadedMesh();
+    mesh.material = mat;
+    mesh.isPickable = false;
+    mesh.alwaysSelectAsActiveMesh = true;
+    mesh.doNotSyncBoundingInfo = true;
+    mesh.thinInstanceSetBuffer("matrix", matrices, 16, false);
+    mesh.thinInstanceCount = 0;
+    mesh.isVisible = false;
+    void cap;
+    return mesh;
   }
 
-  private spawnDeathDebris(pos: BABYLON.Vector3): void {
-    const weaverNode = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
-    const weaverMesh = weaverNode instanceof BABYLON.Mesh ? weaverNode : null;
-    const activeMat = (weaverMesh?.material || this.debrisMat!) as BABYLON.Material;
+  /** Hide or show the living Weaver (the shatter replaces it). */
+  public showWeaver(visible: boolean): void {
+    const node = this.context.visualQuery.getTransformNode(this.context.refs.weaver);
+    if (node) node.setEnabled(visible);
+  }
 
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.DEBRIS;
+  /**
+   * Shatter at (x, y). BURST: radial from the body (on screen). ARC_UP: from
+   * the bottom edge upward (the death point is off-screen below).
+   */
+  public shatter(x: number, y: number, mode: "BURST" | "ARC_UP"): void {
+    const rm = this.context.runtime.settings.reducedMotionEffective;
+    const triN = rm ? TRI_COUNT / 2 : TRI_COUNT;
+    const tetN = rm ? TET_COUNT / 2 : TET_COUNT;
+    this.spawnSet(this.tri, triN, x, y, mode, 1.0);
+    this.spawnSet(this.tet, tetN, x, y, mode, 0.75);
+    this.age = 0;
+    this.active = true;
+  }
 
-    this.pooledDebris.forEach((p) => {
-      p.mesh.rotationQuaternion = null;
-      p.mesh.rotation.set(
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2
-      );
-
-      p.mesh.position = pos.add(p.centroid).add(p.outward.scale(0.35));
-      p.mesh.material = activeMat;
-      p.mesh.scaling.copyFrom(p.initialScale);
-      p.mesh.setEnabled(true);
-
-      this.context.visualRegistration.registerShadowCaster(p.mesh);
-
-      const speed =
-        config.VELOCITY_Y_MIN +
-        Math.random() * (config.VELOCITY_Y_MAX - config.VELOCITY_Y_MIN) * p.speedMult;
-      const vx = p.outward.x * speed + (Math.random() - 0.5) * 8.0;
-      const vy = p.outward.y * speed + (Math.random() - 0.5) * 8.0;
-      const vz = (Math.random() - 0.5) * 1.5;
-
-      const rotVelX = (Math.random() - 0.5) * config.ANGULAR_MAX;
-      const rotVelY = (Math.random() - 0.5) * config.ANGULAR_MAX;
-      const rotVelZ = (Math.random() - 0.5) * config.ANGULAR_MAX;
-
-      this.activeDebrisList.push({
-        mesh: p.mesh,
-        body: null,
-        velocity: new BABYLON.Vector3(vx, vy, vz),
-        angularVelocity: new BABYLON.Vector3(rotVelX, rotVelY, rotVelZ),
-        lifeRemaining: config.LIFE * p.lifeMult
-      });
-    });
+  private spawnSet(set: ShardSet, n: number, x: number, y: number, mode: "BURST" | "ARC_UP", speedMul: number): void {
+    const r = this.rand;
+    const R = ARENA_CONFIG.ENTITY.WEAVER_RADIUS;
+    const wall = ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X - 1;
+    set.count = n;
+    for (let i = 0; i < n; i++) {
+      let ang: number;
+      let speed: number;
+      if (mode === "BURST") {
+        ang = (i / n) * Math.PI * 2 + r.jitter(0.35);
+        speed = r.range(SHARD.BURST_SPEED[0], SHARD.BURST_SPEED[1]) * speedMul;
+        set.px[i] = x + Math.cos(ang) * R * 0.6;
+        set.py[i] = y + Math.sin(ang) * R * 0.6;
+      } else {
+        ang = Math.PI / 2 + r.jitter(0.55);
+        speed = r.range(SHARD.ARC_SPEED[0], SHARD.ARC_SPEED[1]) * speedMul;
+        set.px[i] = Math.max(-wall, Math.min(wall, x + r.jitter(R)));
+        set.py[i] = y + r.jitter(1.0);
+      }
+      set.pz[i] = r.jitter(1.2);
+      set.vx[i] = Math.cos(ang) * speed;
+      set.vy[i] = Math.sin(ang) * speed;
+      set.vz[i] = r.jitter(1.5);
+      set.rx[i] = r.next() * Math.PI * 2;
+      set.ry[i] = r.next() * Math.PI * 2;
+      set.rz[i] = r.next() * Math.PI * 2;
+      set.wx[i] = r.jitter(SHARD.SPIN);
+      set.wy[i] = r.jitter(SHARD.SPIN);
+      set.wz[i] = r.jitter(SHARD.SPIN);
+      set.size[i] = r.range(0.7, 1.15);
+    }
   }
 
   public update(dt: number): void {
-    const config = VISUAL_JUICE_CONFIG.PARTICLES.DEBRIS;
-    const wallLimit = ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
-    const playerNode = this.context.visualQuery.getTransformNode(this.context.refs.player);
+    if (!this.active || !(dt > 0)) return;
+    this.age += dt;
+    if (this.age >= SHARD.LIFE) {
+      this.clear();
+      return;
+    }
+    this.stepSet(this.tri, dt);
+    this.stepSet(this.tet, dt);
+  }
 
-    const scene = this.context.visualQuery.getScene();
-    const defaultCameraY = POST_PROCESSING_PRESETS.CAMERA.DEFAULT_TARGET.y;
-    const cameraYOffset =
-      scene && scene.activeCamera ? scene.activeCamera.position.y - defaultCameraY : 0.0;
-    const disposeThreshold = -16.0 + cameraYOffset;
-
-    for (let i = this.activeDebrisList.length - 1; i >= 0; i--) {
-      const d = this.activeDebrisList[i];
-      d.lifeRemaining -= dt;
-
-      if (d.lifeRemaining <= 0 || d.mesh.position.y < disposeThreshold) {
-        d.mesh.setEnabled(false);
-        this.activeDebrisList.splice(i, 1);
-      } else {
-        if (d.lifeRemaining < config.SCALE_DECAY_TIME) {
-          const ratio = d.lifeRemaining / config.SCALE_DECAY_TIME;
-          d.mesh.scaling.set(ratio, ratio, ratio);
-        }
-
-        d.velocity.y += CANONICAL_UNITS.GRAVITY.PLAYER_KINEMATIC * dt * 1.6;
-
-        const debrisDrag = Math.pow(0.95, dt * 60.0);
-        d.velocity.x *= debrisDrag;
-        d.velocity.z *= debrisDrag;
-
-        d.mesh.position.x += d.velocity.x * dt;
-        d.mesh.position.y += d.velocity.y * dt;
-        d.mesh.position.z += d.velocity.z * dt;
-
-        d.mesh.rotation.x += d.angularVelocity.x * dt;
-        d.mesh.rotation.y += d.angularVelocity.y * dt;
-        d.mesh.rotation.z += d.angularVelocity.z * dt;
-
-        if (d.mesh.position.x < -wallLimit) {
-          d.mesh.position.x = -wallLimit;
-          d.velocity.x *= -0.65;
-          d.angularVelocity.y += (Math.random() - 0.5) * 6.0;
-        } else if (d.mesh.position.x > wallLimit) {
-          d.mesh.position.x = wallLimit;
-          d.velocity.x *= -0.65;
-          d.angularVelocity.y += (Math.random() - 0.5) * 6.0;
-        }
-
-        if (playerNode) {
-          const dx = d.mesh.position.x - playerNode.position.x;
-          const dy = d.mesh.position.y - playerNode.position.y;
-          const distSq = dx * dx + dy * dy;
-          const pRadius = ARENA_CONFIG.ENTITY.PLAYER_RADIUS + 0.45;
-          if (distSq < pRadius * pRadius) {
-            const dist = Math.sqrt(distSq);
-            if (dist < 0.001) {
-              continue;
-            }
-            const nx = dx / dist;
-            const ny = dy / dist;
-            d.mesh.position.x = playerNode.position.x + nx * pRadius;
-            d.mesh.position.y = playerNode.position.y + ny * pRadius;
-            const dot = d.velocity.x * nx + d.velocity.y * ny;
-            if (dot < 0) {
-              d.velocity.x -= dot * nx * 1.5;
-              d.velocity.y -= dot * ny * 1.5;
-              d.velocity.x += nx * 4.0;
-              d.velocity.y += ny * 4.0;
-            }
-          }
-        }
-
-        for (let j = i - 1; j >= 0; j--) {
-          const d2 = this.activeDebrisList[j];
-          if (d2.body) continue;
-          const dx = d2.mesh.position.x - d.mesh.position.x;
-          const dy = d2.mesh.position.y - d.mesh.position.y;
-          const distSq = dx * dx + dy * dy;
-
-          const isPyramid1 = d.mesh.name.includes("core_shard");
-          const isPyramid2 = d2.mesh.name.includes("core_shard");
-          const r1 = isPyramid1 ? 0.6 : 0.16;
-          const r2 = isPyramid2 ? 0.6 : 0.16;
-          const minDist = r1 + r2;
-
-          if (distSq < minDist * minDist) {
-            const dist = Math.sqrt(distSq);
-            if (dist < 0.001) {
-              continue;
-            }
-            const nx = dx / dist;
-            const ny = dy / dist;
-
-            const overlap = minDist - dist;
-            d.mesh.position.x -= nx * overlap * 0.5;
-            d.mesh.position.y -= ny * overlap * 0.5;
-            d2.mesh.position.x += nx * overlap * 0.5;
-            d2.mesh.position.y += ny * overlap * 0.5;
-
-            const kx = d.velocity.x - d2.velocity.x;
-            const ky = d.velocity.y - d2.velocity.y;
-            const p = kx * nx + ky * ny;
-            if (p > 0) {
-              d.velocity.x -= nx * p * 0.8;
-              d.velocity.y -= ny * p * 0.8;
-              d2.velocity.x += nx * p * 0.8;
-              d2.velocity.y += ny * p * 0.8;
-
-              d.angularVelocity.z += (Math.random() - 0.5) * 3.0;
-              d2.angularVelocity.z += (Math.random() - 0.5) * 3.0;
-            }
-          }
-        }
+  private stepSet(set: ShardSet, dt: number): void {
+    const wall = ARENA_CONFIG.HORIZONTAL.WALL_LIMIT_X;
+    const damp = Math.exp(-SHARD.DRAG * dt);
+    for (let i = 0; i < set.count; i++) {
+      set.vx[i] *= damp;
+      set.vz[i] *= damp;
+      set.vy[i] += SHARD.GRAVITY * dt;
+      set.px[i] += set.vx[i] * dt;
+      set.py[i] += set.vy[i] * dt;
+      set.pz[i] += set.vz[i] * dt;
+      if (set.px[i] < -wall || set.px[i] > wall) {
+        set.px[i] = set.px[i] < 0 ? -wall : wall;
+        set.vx[i] *= -0.5;
       }
+      set.rx[i] += set.wx[i] * dt;
+      set.ry[i] += set.wy[i] * dt;
+      set.rz[i] += set.wz[i] * dt;
     }
   }
 
-  private clearDebris(): void {
-    this.pooledDebris.forEach((p) => {
-      p.mesh.setEnabled(false);
-      p.mesh.scaling.copyFrom(p.initialScale);
-    });
-    this.activeDebrisList = [];
+  public render(): void {
+    if (!this.active) return;
+    const fadeStart = SHARD.LIFE - SHARD.FADE;
+    const fade = this.age < fadeStart ? 1 : Math.max(0, 1 - (this.age - fadeStart) / SHARD.FADE);
+    this.writeSet(this.tri, fade);
+    this.writeSet(this.tet, fade);
+  }
+
+  private writeSet(set: ShardSet, fade: number): void {
+    for (let i = 0; i < set.count; i++) {
+      const s = set.size[i] * fade;
+      this._s.set(s, s, s);
+      BABYLON.Quaternion.RotationYawPitchRollToRef(set.ry[i], set.rx[i], set.rz[i], this._q);
+      this._t.set(set.px[i], set.py[i], set.pz[i]);
+      BABYLON.Matrix.ComposeToRef(this._s, this._q, this._t, this._m);
+      this._m.copyToArray(set.matrices, i * 16);
+    }
+    this.sync(set.outer, set.count);
+    this.sync(set.inner, set.count);
+  }
+
+  private sync(mesh: BABYLON.Mesh | null, n: number): void {
+    if (!mesh) return;
+    mesh.thinInstanceCount = n;
+    mesh.isVisible = n > 0;
+    if (n > 0) mesh.thinInstanceBufferUpdated("matrix");
+  }
+
+  public get isActive(): boolean {
+    return this.active;
+  }
+
+  private clear(): void {
+    this.active = false;
+    this.tri.count = 0;
+    this.tet.count = 0;
+    for (const mesh of [this.tri.outer, this.tri.inner, this.tet.outer]) {
+      if (!mesh) continue;
+      mesh.thinInstanceCount = 0;
+      mesh.isVisible = false;
+    }
   }
 
   public dispose(): void {
-    this.unsubscribes.forEach((unsub) => unsub());
-    this.unsubscribes = [];
-    this.clearDebris();
-    this.pooledDebris.forEach((p) => {
-      p.mesh.dispose();
-    });
-    this.pooledDebris = [];
-    if (this.debrisMat) {
-      this.debrisMat.dispose();
-      this.debrisMat = null;
-    }
+    this.tracker.clear();
+    for (const mesh of [this.tri.outer, this.tri.inner, this.tet.outer]) mesh?.dispose();
+    for (const m of this.mats) m.dispose();
+    this.mats.length = 0;
   }
 }
